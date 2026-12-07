@@ -8,11 +8,11 @@
 import type { LikeC4ProjectJsonConfig } from '@likec4/config'
 import type { ProjectId } from '@likec4/core'
 import type { LogRecord } from '@likec4/log'
-import { configureLogger } from '@likec4/log'
+import { configureLogger, getNoopSink } from '@likec4/log'
 import { UriUtils } from 'langium'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { URI } from 'vscode-uri'
-import { createMultiProjectTestServices } from '../test'
+import { createMultiProjectTestServices, mockMethod } from '../test'
 import { ProjectFolder } from './ProjectsManager'
 
 const isWin = process.platform === 'win32'
@@ -29,9 +29,10 @@ let shouldResetLogger = false
 function captureLogRecords(): LogRecord[] {
   const records = [] as LogRecord[]
   shouldResetLogger = true
-  configureLogger({
+  configureLogger<'console' | 'capture'>({
     sinks: {
       capture: record => records.push(record),
+      console: getNoopSink(),
     },
     loggers: [
       {
@@ -112,7 +113,7 @@ describe('ProjectsManager', () => {
         },
       }
       const fs = services.shared.workspace.FileSystemProvider
-      vi.spyOn(fs, 'loadProjectConfig').mockResolvedValue(config as any)
+      mockMethod(fs, 'loadProjectConfig').mockResolvedValue(config as any)
 
       const project = await projectsManager.registerConfigFile(
         URI.parse('file:///test/workspace/src/test-project/.likec4rc'),
@@ -126,7 +127,9 @@ describe('ProjectsManager', () => {
     it.runIf(!isWin)('should fail to load config file from node_modules', async ({ expect }) => {
       const { projectsManager, services } = await createMultiProjectTestServices({})
       const fs = services.shared.workspace.FileSystemProvider
-      vi.spyOn(fs, 'loadProjectConfig').mockRejectedValueOnce(new Error('should not be called'))
+      const loadProjectConfig = mockMethod(fs, 'loadProjectConfig').mockRejectedValueOnce(
+        new Error('should not be called'),
+      )
 
       await expect(
         projectsManager.registerConfigFile(
@@ -136,7 +139,7 @@ describe('ProjectsManager', () => {
         `[Error: Failed to register project config, path /test/workspace/node_modules/test-project/.likec4rc is excluded by default: "**/node_modules/**"]`,
       )
 
-      expect(fs.loadProjectConfig).not.toHaveBeenCalled()
+      expect(loadProjectConfig).not.toHaveBeenCalled()
     })
   })
 
@@ -166,7 +169,7 @@ describe('ProjectsManager', () => {
         name: 'test-project',
       }
       const fs = services.shared.workspace.FileSystemProvider
-      vi.spyOn(fs, 'loadProjectConfig').mockResolvedValue(config as any)
+      mockMethod(fs, 'loadProjectConfig').mockResolvedValue(config as any)
 
       const configFileUri = URI.parse('file:///test/workspace/src/test-project/.likec4rc')
       await projectsManager.registerConfigFile(configFileUri)
@@ -260,7 +263,7 @@ describe('ProjectsManager', () => {
         name: '',
       }
       const fs = services.shared.workspace.FileSystemProvider
-      vi.spyOn(fs, 'loadProjectConfig').mockResolvedValue(config as any)
+      mockMethod(fs, 'loadProjectConfig').mockResolvedValue(config as any)
 
       const configFileUri = URI.parse('file:///test/workspace/src/test-project/.likec4rc')
       await expect(projectsManager.registerConfigFile(configFileUri)).rejects.toThrowErrorMatchingInlineSnapshot(
@@ -280,7 +283,7 @@ describe('ProjectsManager', () => {
         name: 'default',
       }
       const fs = services.shared.workspace.FileSystemProvider
-      vi.spyOn(fs, 'loadProjectConfig').mockResolvedValue(config as any)
+      mockMethod(fs, 'loadProjectConfig').mockResolvedValue(config as any)
 
       const configUri = configAt('test-project').configUri
       await expect(projectsManager.registerConfigFile(configUri)).rejects.toThrowErrorMatchingInlineSnapshot(
@@ -310,7 +313,7 @@ describe('ProjectsManager', () => {
           name: 'one.two',
         }
         const fs = services.shared.workspace.FileSystemProvider
-        vi.spyOn(fs, 'loadProjectConfig').mockResolvedValue(config as any)
+        mockMethod(fs, 'loadProjectConfig').mockResolvedValue(config as any)
 
         const { configUri } = configAt('test-project')
         await expect(projectsManager.registerConfigFile(configUri)).rejects.toThrowErrorMatchingInlineSnapshot(
@@ -583,8 +586,8 @@ describe('ProjectsManager', () => {
 
   describe('include paths', () => {
     it('should not warn when multiple projects share the same include path', async ({ expect }) => {
-      const records = captureLogRecords()
       const { projectsManager } = await createMultiProjectTestServices({})
+      const records = captureLogRecords()
 
       await projectsManager.registerProject({
         config: {
@@ -606,8 +609,8 @@ describe('ProjectsManager', () => {
     })
 
     it('should keep warning when include paths partially overlap', async ({ expect }) => {
-      const records = captureLogRecords()
       const { projectsManager } = await createMultiProjectTestServices({})
+      const records = captureLogRecords()
 
       await projectsManager.registerProject({
         config: {
@@ -1187,8 +1190,11 @@ describe('ProjectsManager', () => {
       expect(projectsManager.all).toEqual(['p1', 'p2', 'default'])
     })
 
-    it('should allow setting explicit default project among multiple and make it first in all()', async ({ expect }) => {
-      const { projectsManager } = await createMultiProjectTestServices({})
+    it('should use the single project from includeProjects as default and make it first in all()', async ({ expect }) => {
+      const { projectsManager } = await createMultiProjectTestServices(
+        {},
+        { workspaceSettings: { includeProjects: ['p2'] } },
+      )
 
       await projectsManager.registerProject({
         config: { name: 'p1' },
@@ -1198,15 +1204,20 @@ describe('ProjectsManager', () => {
         config: { name: 'p2' },
         folderUri: URI.parse('file:///test/workspace/src/p2'),
       })
-
-      projectsManager.defaultProjectId = 'p2' as ProjectId
 
       expect(projectsManager.defaultProjectId).toBe('p2')
       expect(projectsManager.all).toEqual(['p2', 'p1', 'default'])
+      // documents outside of every project belong to the default project
+      expect(projectsManager.ownerProjectId(URI.parse('file:///test/workspace/orphan.c4'))).toBe('p2')
+      expect(projectsManager.isIncluded('p2' as ProjectId, 'file:///test/workspace/orphan.c4')).toBe(true)
+      expect(projectsManager.isIncluded('default' as ProjectId, 'file:///test/workspace/orphan.c4')).toBe(false)
     })
 
-    it('should reset explicit default when set to undefined or "default"', async ({ expect }) => {
-      const { projectsManager } = await createMultiProjectTestServices({})
+    it('should not pick default project when includeProjects has several projects', async ({ expect }) => {
+      const { projectsManager } = await createMultiProjectTestServices(
+        {},
+        { workspaceSettings: { includeProjects: ['p1', 'p2'] } },
+      )
 
       await projectsManager.registerProject({
         config: { name: 'p1' },
@@ -1217,47 +1228,24 @@ describe('ProjectsManager', () => {
         folderUri: URI.parse('file:///test/workspace/src/p2'),
       })
 
-      projectsManager.defaultProjectId = 'p1' as ProjectId
-      expect(projectsManager.defaultProjectId).toBe('p1')
-
-      // Reset via undefined
-      projectsManager.defaultProjectId = undefined
       expect(projectsManager.defaultProjectId).toBeUndefined()
-
-      // Set again and reset via "default"
-      projectsManager.defaultProjectId = 'p2' as ProjectId
-      expect(projectsManager.defaultProjectId).toBe('p2')
-      projectsManager.defaultProjectId = 'default' as ProjectId
-      expect(projectsManager.defaultProjectId).toBeUndefined()
+      expect(projectsManager.ownerProjectId(URI.parse('file:///test/workspace/orphan.c4'))).toBe('default')
     })
 
-    it('setting explicit default to non-existing project should throw', async ({ expect }) => {
-      const { projectsManager } = await createMultiProjectTestServices({})
-
-      await projectsManager.registerProject({
-        config: { name: 'p1' },
-        folderUri: URI.parse('file:///test/workspace/src/p1'),
-      })
-
-      expect(() => {
-        projectsManager.defaultProjectId = 'unknown' as ProjectId
-      }).toThrowError(/Project "unknown" not found/)
-    })
-
-    it('resetting explicit default in single-project workspace should fall back to that project', async ({ expect }) => {
-      const { projectsManager } = await createMultiProjectTestServices({})
+    it('should ignore not registered project from includeProjects', async ({ expect }) => {
+      const { projectsManager } = await createMultiProjectTestServices(
+        {},
+        { workspaceSettings: { includeProjects: ['unknown'] } },
+      )
 
       await projectsManager.registerProject({
         config: { name: 'solo' },
         folderUri: URI.parse('file:///test/workspace/src/solo'),
       })
 
-      // Explicitly set and then reset
-      projectsManager.defaultProjectId = 'solo' as ProjectId
-      expect(projectsManager.defaultProjectId).toBe('solo')
-      projectsManager.defaultProjectId = undefined
       // With one project, getter returns that id
       expect(projectsManager.defaultProjectId).toBe('solo')
+      expect(projectsManager.ownerProjectId(URI.parse('file:///test/workspace/orphan.c4'))).toBe('default')
     })
   })
 

@@ -15,6 +15,7 @@ entry LikeC4Grammar:
     views+=ModelViews |
     globals+=Globals |
     deployments+=ModelDeployments  |
+    diffs+=ModelDiff |
     likec4lib+=LikeC4Lib
   )*
 ;
@@ -27,15 +28,21 @@ LikeC4Lib:
     '}'
   '}';
 
-LibIcon: name=IconId;
+LibIcon:
+  name=IconId;
 
 // Specification -------------------------------------
 
-ElementKind: name=Id;
-Tag: name=Id;
-RelationshipKind: name=Id;
-CustomColor: name=CustomColorId;
-DeploymentNodeKind: name=Id;
+ElementKind:
+  name=Id;
+Tag:
+  name=Id;
+RelationshipKind:
+  name=Id;
+CustomColor:
+  name=CustomColorId;
+DeploymentNodeKind:
+  name=Id;
 
 SpecificationRule:
   name='specification' '{'
@@ -54,6 +61,7 @@ SpecificationElementKind:
     props+=(
       SpecificationElementStringProperty |
       LinkProperty |
+      DescriptionFileProperty |
       ElementStyleProperty
     )*
   '}')?;
@@ -67,6 +75,7 @@ SpecificationDeploymentNodeKind:
     props+=(
       SpecificationElementStringProperty |
       LinkProperty |
+      DescriptionFileProperty |
       ElementStyleProperty
     )*
   '}')?;
@@ -84,6 +93,7 @@ SpecificationRelationshipKind:
     tags=Tags?
     props+=(
       LinkProperty |
+      DescriptionFileProperty |
       RelationshipStyleProperty |
       SpecificationRelationshipStringProperty |
       MultipleProperty
@@ -138,7 +148,8 @@ Element:
   body=ElementBody?
 ;
 
-ElementBody: '{'
+ElementBody:
+  '{'
   tags=Tags?
   props+=ElementProperty*
   elements+=(
@@ -152,6 +163,7 @@ ElementProperty:
   ElementStringProperty |
   ElementStyleProperty |
   LinkProperty |
+  DescriptionFileProperty |
   IconProperty |
   MetadataProperty;
 
@@ -172,7 +184,8 @@ ExtendElementOrRelation:
   )
 ;
 
-ExtendElementBody:  '{'
+ExtendElementBody:
+  '{'
   tags=Tags?
   props+=ExtendElementProperty*
 
@@ -187,7 +200,8 @@ ExtendElementProperty:
   LinkProperty |
   MetadataProperty;
 
-ExtendRelationBody: '{'
+ExtendRelationBody:
+  '{'
   tags=Tags?
   props+=ExtendRelationProperty*
 '}'
@@ -262,7 +276,8 @@ fragment RelationConnector:
   '->'
 ;
 
-RelationBody: '{'
+RelationBody:
+  '{'
   tags=Tags?
   props+=RelationProperty*
 '}'
@@ -273,6 +288,7 @@ RelationProperty:
   RelationNavigateToProperty |
   RelationStyleProperty |
   LinkProperty |
+  DescriptionFileProperty |
   MetadataProperty
 ;
 
@@ -289,7 +305,8 @@ MetadataProperty:
   'metadata' MetadataBody
 ;
 
-MetadataBody: '{'
+MetadataBody:
+  '{'
   props+=(MetadataAttribute)*
 '}'
 ;
@@ -342,14 +359,16 @@ ElementViewRef:
 DynamicViewRef:
   view=[DynamicView];
 
-ElementViewBody: '{'
+ElementViewBody:
+  '{'
   tags=Tags?
   props+=ViewProperty*
   rules+=ViewRule*
 '}'
 ;
 
-DynamicViewBody: '{'
+DynamicViewBody:
+  '{'
   tags=Tags?
   props+=DynamicViewProperty*
   (
@@ -376,8 +395,7 @@ type StringProperty =
   SpecificationElementStringProperty |
   SpecificationRelationshipStringProperty |
   NotationProperty |
-  NotesProperty
-;
+  NotesProperty;
 
 type AnyProperty =
   StringProperty |
@@ -387,11 +405,10 @@ type AnyProperty =
   RelationProperty |
   RelationshipStyleProperty |
   NavigateToProperty |
-  StyleProperty
-;
+  StyleProperty;
 
 ViewProperty:
-  ViewStringProperty | ViewOrderProperty | LinkProperty | ViewRoutingProperty
+  ViewStringProperty | ViewOrderProperty | LinkProperty | DescriptionFileProperty | ViewRoutingProperty
 ;
 
 ViewStringProperty:
@@ -481,7 +498,9 @@ ViewRuleStyleOrGlobalRef:
 ViewRuleAutoLayout:
   'autoLayout' direction=ViewLayoutDirection (
     rankSep=Number (
-      nodeSep=Number)?
+      nodeSep=Number (
+        compoundSep=Number)?
+      )?
     )? (routing=EdgeRoutingValue)?;
 
 NotationProperty:
@@ -491,7 +510,8 @@ NotesProperty:
   key='notes' ':'? value=MarkdownOrString ';'?
 ;
 
-CustomElementProperties: '{'
+CustomElementProperties:
+  '{'
   props+=(
     NavigateToProperty |
     ElementStringProperty |
@@ -502,7 +522,8 @@ CustomElementProperties: '{'
 '}'
 ;
 
-CustomRelationProperties: '{'
+CustomRelationProperties:
+  '{'
   props+=(
     RelationNavigateToProperty |
     RelationStringProperty |
@@ -655,8 +676,7 @@ type StepStatement =
   StepOrSeries |
   TryStep |
   AltSteps |
-  SubflowStep
-;
+  SubflowStep;
 
 StepStatement returns StepStatement:
   SubflowStep |
@@ -677,8 +697,7 @@ fragment StepsBlockFragment:
 // Semantic group of dynamic view steps (flow branch)
 
 type SubflowKind =
-  'opt' | 'par' | 'parallel' | 'loop' | 'when' | 'if' | 'else' | 'break'
-;
+  'opt' | 'par' | 'parallel' | 'loop' | 'when' | 'if' | 'else' | 'break';
 SubflowKind returns SubflowKind:
   'opt' | 'par' | 'parallel' | 'loop' | 'when' | 'if' | 'else' | 'break'
 ;
@@ -705,7 +724,7 @@ StepsBlock returns StepsBlock:
 // -----------------------------------------------
 // Dynamic view TRY block
 
-interface TryBlock extends StepsBlock  {
+interface TryBlock extends StepsBlock {
   /// Optional title for the try block
   title?: string
 }
@@ -803,18 +822,14 @@ StepSeries returns StepSeries:
   Step
   ({StepSeries.source=current}
     (dotKind=RelationKindDotRef | '->' | '-[' kind=[RelationshipKind] ']->')
-      target=ElementRef
-      title=String?
-      custom=CustomRelationProperties?
+      StepTarget
   )*
 ;
 
 Step returns Step:
   source=ElementRef
   (isBackward?='<-' | dotKind=RelationKindDotRef | '->' | '-[' kind=[RelationshipKind] ']->')
-  target=ElementRef
-  title=String?
-  custom=CustomRelationProperties?
+  StepTarget
 ;
 
 // Deployment -------------------------------------
@@ -842,7 +857,8 @@ DeploymentNode:
   body=DeploymentNodeBody?
 ;
 
-DeploymentNodeBody: '{'
+DeploymentNodeBody:
+  '{'
   tags=Tags?
   props+=ElementProperty*
   elements+=(
@@ -864,7 +880,8 @@ DeployedInstance:
   ';'?
 ;
 
-DeployedInstanceBody: '{'
+DeployedInstanceBody:
+  '{'
   tags=Tags?
   props+=ElementProperty*
   elements+=(
@@ -876,7 +893,8 @@ ExtendDeployment:
   'extend' deploymentNode=StrictFqnRef body=ExtendDeploymentBody
 ;
 
-ExtendDeploymentBody:  '{'
+ExtendDeploymentBody:
+  '{'
   tags=Tags?
   props+=ExtendElementProperty*
 
@@ -902,7 +920,8 @@ DeploymentRelation<isExplicit>:
   body=DeploymentRelationBody?
 ;
 
-DeploymentRelationBody: '{'
+DeploymentRelationBody:
+  '{'
   tags=Tags?
   props+=RelationProperty*
 '}'
@@ -912,7 +931,8 @@ DeploymentView:
   'deployment' 'view' name=Id body=DeploymentViewBody?
 ;
 
-DeploymentViewBody: '{'
+DeploymentViewBody:
+  '{'
   tags=Tags?
   props+=ViewProperty*
   rules+=DeploymentViewRule*
@@ -920,10 +940,29 @@ DeploymentViewBody: '{'
 
 DeploymentViewRule:
   DeploymentViewRulePredicate |
+  DeploymentViewRuleGroup |
   DeploymentViewRuleStyle |
   ViewRuleAutoLayout |
-  ViewRuleAncestors
+  ViewRuleAncestors |
+  ViewRuleRank
 ;
+
+DeploymentViewRuleGroup:
+  'group' title=String? '{'
+    props+=(
+      ColorProperty |
+      BorderProperty |
+      OpacityProperty |
+      MultipleProperty |
+      ShapeSizeProperty |
+      PaddingSizeProperty |
+      TextSizeProperty
+    )*
+    groupRules+=(
+      DeploymentViewRulePredicate |
+      DeploymentViewRuleGroup
+    )*
+  '}';
 
 ViewRuleAncestors:
   key='includeAncestors' ':'? value=BOOLEAN ';'?
@@ -942,6 +981,54 @@ DeploymentViewRulePredicate:
   (isInclude?='include' | 'exclude')
   expr=Expressions
 ;
+// Model diff -------------------------------------
+// Named change set of the model: elements and relations to remove, model elements to add,
+// and dynamic views that exist only until the diff is applied
+
+ModelDiff:
+  'diff' name=Id title=String? '{'
+    (
+      props+=DiffStringProperty |
+      removes+=DiffRemove |
+      adds+=DiffAdd |
+      viewBlocks+=DiffViews
+    )*
+  '}'
+;
+
+// Dynamic views introduced by the diff. They are not part of the model until the diff is applied.
+DiffViews:
+  'views' '{'
+    views+=DynamicView*
+  '}'
+;
+
+DiffStringProperty:
+  key=('title' | 'description') ':'? value=MarkdownOrString ';'?;
+
+DiffRemove:
+  'remove' '{'
+    entries+=DiffRemoveEntry*
+  '}'
+;
+
+// Element (source only) or relation (source, connector and target)
+DiffRemoveEntry:
+  source=FqnRef
+  (
+    RelationConnector
+    target=FqnRef
+    title=String?
+  )?
+  ';'?
+;
+
+DiffAdd:
+  'add' '{'
+    elements+=ModelElement*
+  '}'
+;
+
 // Global -------------------------------------
 
 Globals:
@@ -984,6 +1071,10 @@ type FqnReferenceable = Referenceable | Element | ExtendElement | ExtendDeployme
 
 LinkProperty:
   key='link' ':'? value=Uri title=String? ';'?;
+
+// A path to a markdown file, resolved like a link and read when the model is built
+DescriptionFileProperty:
+  key='descriptionFile' ':'? value=Uri ';'?;
 
 fragment ColorRef:
   themeColor=ThemeColor | customColor=[CustomColor:CustomColorId];
@@ -1168,7 +1259,7 @@ RGBAColor:
 
 // Validated later
 HexColor:
-  Hash hex=(Hex | Number | IdTerminal);
+  Hash hex=(Hex | Number | IdTerminal | 'add');
 
 IconId returns string:
   LIB_ICON;
@@ -1187,7 +1278,10 @@ CustomColorId returns string:
   LineOptions |
   Participant |
   'element' |
-  'model';
+  'model' |
+  'diff' |
+  'add' |
+  'remove';
 
 // We need to add all the possible terminal values to Id,
 // so that the parser can accept them as "Id" (not a bug and not a feature of Langium)
@@ -1206,7 +1300,7 @@ Id returns string:
   RankValue |
   EdgeRoutingValue |
   // Allow reserved keywords as Id
-  'element' | 'model' | 'group' | 'node' | 'deployment' | 'instance' | 'relationship' | 'routing';
+  'element' | 'model' | 'group' | 'node' | 'deployment' | 'instance' | 'relationship' | 'diff' | 'add' | 'remove' | 'routing';
 
 HashId returns string:
   Hash Id;
@@ -1235,7 +1329,7 @@ fragment IsEqual:
 // Comments
 hidden terminal BLOCK_COMMENT: /\/\*[\s\S]*?\*\//;
 hidden terminal LINE_COMMENT: /\/\/[^\n\r]*/;
-hidden terminal WS: /[\t ]+/;
+hidden terminal WS: /[\t \uFEFF]+/;
 hidden terminal NL: /[\r\n]+/;
 
 // -----------------------------------
@@ -1245,7 +1339,7 @@ hidden terminal NL: /[\r\n]+/;
 
 terminal BOOLEAN returns boolean: /\b(true|false)\b/;
 // LibIcons
-terminal LIB_ICON: /(aws|azure|bootstrap|gcp|tech):[-\w]*/;
+terminal LIB_ICON: /(aws|azure|bootstrap|gcp|md|tech):[-\w]*/;
 
 terminal URI_WITH_SCHEMA: /\w+:\/{2}\S+/;
 terminal URI_RELATIVE: /\.{0,2}\/[^\/]\S+/;

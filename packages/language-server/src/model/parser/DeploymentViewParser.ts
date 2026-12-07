@@ -1,12 +1,12 @@
+import type { WithDeploymentModel } from './DeploymentModelParser'
+import type { WithExpressionV2 } from './FqnRefParser'
 import * as c4 from '@likec4/core'
-import { invariant, isNonEmptyArray, nonexhaustive } from '@likec4/core'
+import { exact, invariant, isNonEmptyArray, nonexhaustive } from '@likec4/core'
 import { filter, isNonNullish, mapToObj, pipe } from 'remeda'
 import { type ParsedAstDeploymentView, ast, parseMarkdownAsString, toAutoLayout, ViewOps } from '../../ast'
 import { logWarnError } from '../../logger'
 import { stringHash } from '../../utils'
 import { parseTitleKeepingEscapedSlash, parseViewOrder, parseViewRouting, removeIndent, toSingleLine } from './Base'
-import type { WithDeploymentModel } from './DeploymentModelParser'
-import type { WithExpressionV2 } from './FqnRefParser'
 
 export type WithDeploymentView = ReturnType<typeof DeploymentViewParser>
 
@@ -48,23 +48,27 @@ export function DeploymentViewParser<TBase extends WithExpressionV2 & WithDeploy
 
       ViewOps.writeId(astNode, id as c4.ViewId)
 
-      return {
+      return exact({
         [c4._type]: 'deployment',
         id: id as c4.ViewId,
         astPath,
         title: toSingleLine(title) ?? null,
         description,
+        ...this.parseDescriptionFile(body),
         ...(order !== undefined && { order }),
         ...(routing && { routing }),
         tags,
         links: isNonEmptyArray(links) ? links : null,
         rules: this.tryMap('deployment', body.rules, n => this.parseDeploymentViewRule(n)),
-      }
+      })
     }
 
     parseDeploymentViewRule(astRule: ast.DeploymentViewRule): c4.DeploymentViewRule {
       if (ast.isDeploymentViewRulePredicate(astRule)) {
         return this.parseDeploymentViewRulePredicate(astRule)
+      }
+      if (ast.isDeploymentViewRuleGroup(astRule)) {
+        return this.parseDeploymentViewRuleGroup(astRule)
       }
       if (ast.isViewRuleAutoLayout(astRule)) {
         return toAutoLayout(astRule)
@@ -75,7 +79,21 @@ export function DeploymentViewParser<TBase extends WithExpressionV2 & WithDeploy
       if (ast.isDeploymentViewRuleStyle(astRule)) {
         return this.parseDeploymentViewRuleStyle(astRule)
       }
+      if (ast.isViewRuleRank(astRule)) {
+        return this.parseDeploymentViewRuleRank(astRule)
+      }
       nonexhaustive(astRule)
+    }
+
+    parseDeploymentViewRuleGroup(astNode: ast.DeploymentViewRuleGroup): c4.DeploymentViewRuleGroup {
+      return {
+        title: toSingleLine(astNode.title) ?? null,
+        groupRules: this.tryMap('deployment', astNode.groupRules, rule =>
+          ast.isDeploymentViewRuleGroup(rule)
+            ? this.parseDeploymentViewRuleGroup(rule)
+            : this.parseDeploymentViewRulePredicate(rule)),
+        ...this.parseStyleProps(astNode.props),
+      }
     }
 
     parseDeploymentViewRulePredicate(astRule: ast.DeploymentViewRulePredicate): c4.DeploymentViewPredicate {
@@ -93,6 +111,13 @@ export function DeploymentViewParser<TBase extends WithExpressionV2 & WithDeploy
         iterator = iterator.prev
       }
       return astRule.isInclude ? { include: exprs } : { exclude: exprs }
+    }
+
+    parseDeploymentViewRuleRank(astRule: ast.ViewRuleRank): c4.DeploymentViewRuleRank {
+      return {
+        rank: astRule.value ?? 'same',
+        targets: this.parseFqnExpressions(astRule.targets),
+      }
     }
 
     parseDeploymentViewRuleStyle(astRule: ast.DeploymentViewRuleStyle): c4.DeploymentViewRuleStyle {

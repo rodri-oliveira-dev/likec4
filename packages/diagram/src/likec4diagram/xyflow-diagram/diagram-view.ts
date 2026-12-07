@@ -5,10 +5,12 @@
 //
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
+import type { Types } from '../types'
 import {
   type DiagramEdge,
   type DiagramNode,
   type DiagramView,
+  type DiffStatus,
   type EdgeId,
   type Fqn,
   type NodeId,
@@ -24,7 +26,16 @@ import {
 import { hasAtLeast, pick } from 'remeda'
 import { ZIndexes } from '../../base/const'
 import { readableText } from '../../utils'
-import type { Types } from '../types'
+import { convertLegacyCorners } from '../../utils/edge-corners'
+import { edgeEndAtCenter } from '../../utils/edge-endpoints'
+import { viewRouting } from '../../utils/view-routing'
+
+/**
+ * Always defined: node updates keep the previous class name when the new one is undefined
+ */
+function diffClassName(diffStatus: DiffStatus | undefined): string {
+  return diffStatus ? `likec4-diff likec4-diff-${diffStatus}` : ''
+}
 
 function sentence(parts: Array<string | null | undefined>): string {
   return parts.filter((part): part is string => !!part).map(part => part.endsWith('.') ? part : `${part}.`).join(' ')
@@ -81,7 +92,7 @@ function edgeAriaLabel(edge: DiagramEdge, source: DiagramNode, target: DiagramNo
  * @returns An object containing an array of XY flow nodes and an array of XY flow edges.
  */
 export function diagramToXY(opts: {
-  view: Pick<DiagramView, 'id' | 'nodes' | 'bounds' | 'edges' | '_type' | 'autoLayout'>
+  view: Pick<DiagramView, 'id' | 'nodes' | 'bounds' | 'edges' | '_type' | 'autoLayout' | 'routing' | 'edgeEnds'>
   currentViewId: ViewId | undefined
   where: WhereOperator | null
 }): {
@@ -167,6 +178,7 @@ export function diagramToXY(opts: {
         height: node.height,
       },
       ariaLabel: nodeAriaLabel(node),
+      className: diffClassName(node.diffStatus),
       initialWidth: node.width,
       initialHeight: node.height,
       hidden: node.kind !== GroupElementKind && !visiblePredicate(node),
@@ -307,6 +319,9 @@ export function diagramToXY(opts: {
 
   let stepnum = 1
 
+  // Corners saved before the ends followed them are converted on every load, until the next save
+  const convertCorners = viewRouting(view) === 'ortho' && !view.edgeEnds
+
   for (const edge of view.edges) {
     const source = edge.source
     const target = edge.target
@@ -317,12 +332,22 @@ export function diagramToXY(opts: {
       continue
     }
 
+    const controlPoints = edge.controlPoints && convertCorners
+      ? convertLegacyCorners({
+        source: edgeEndAtCenter(nodeById(source)),
+        target: edgeEndAtCenter(nodeById(target)),
+        dir: edge.dir,
+        controlPoints: edge.controlPoints,
+      })
+      : edge.controlPoints ?? null
+
     xyedges.push({
       id,
       type: 'relationship',
       source: ns + source,
       target: ns + target,
       ariaLabel: edgeAriaLabel(edge, nodeById(source), nodeById(target)),
+      className: diffClassName(edge.diffStatus),
       zIndex: ZIndexes.Edge,
       hidden: !visiblePredicate(edge),
       deletable,
@@ -332,7 +357,7 @@ export function diagramToXY(opts: {
         technology: edge.technology,
         notes: edge.notes ?? null,
         navigateTo: edge.navigateTo,
-        controlPoints: edge.controlPoints ?? null,
+        controlPoints,
         labelBBox: edge.labelBBox ?? null,
         isLabelCustomized: edge.isLabelCustomized ?? false,
         labelXY: null,

@@ -6,22 +6,25 @@
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
 import type { ProjectId } from '@likec4/core'
-import { DefaultWeakMap, invariant, MultiMap } from '@likec4/core/utils'
-import { type LangiumDocument, type Stream, Disposable, DocumentState, UriUtils } from 'langium'
+import type { LikeC4Services } from '../module'
+import { hasProp, invariant, MultiMap, objectHash } from '@likec4/core/utils'
+import { type LangiumDocument, type Stream, Disposable, DocumentState, Emitter } from 'langium'
 import { pipe } from 'remeda'
-import { type Diagnostic, DiagnosticSeverity } from 'vscode-languageserver-types'
 import {
   type LikeC4DocumentProps,
+  type LikeC4LangiumDocument,
   type ParsedLikeC4LangiumDocument,
   isLikeC4LangiumDocument,
-  isLikeC4UserDocument,
+  isParsedLikeC4LangiumDocument,
+  isValidationStateChanged,
+  LikeC4DocumentPropKeys,
 } from '../ast'
-import { logger as rootLogger, logWarnError } from '../logger'
-import type { LikeC4Services } from '../module'
-import { ADisposable } from '../utils'
+import { logger as rootLogger } from '../logger'
+import { ADisposable, stringHash } from '../utils'
 import { BaseParser } from './parser/Base'
 import { DeploymentModelParser } from './parser/DeploymentModelParser'
 import { DeploymentViewParser } from './parser/DeploymentViewParser'
+import { DiffParser } from './parser/DiffParser'
 import { ExpressionV2Parser } from './parser/FqnRefParser'
 import { GlobalsParser } from './parser/GlobalsParser'
 import { ImportsParser } from './parser/ImportsParser'
@@ -37,6 +40,7 @@ const DocumentParserFromMixins = pipe(
   ExpressionV2Parser,
   ImportsParser,
   ModelParser,
+  DiffParser,
   DeploymentModelParser,
   DeploymentViewParser,
   PredicatesParser,
@@ -48,62 +52,101 @@ const DocumentParserFromMixins = pipe(
 export class DocumentParser extends DocumentParserFromMixins {
 }
 
-const logger = rootLogger.getChild('parser')
+type DidParsedLikeC4LangiumDocument = {
+  doc: ParsedLikeC4LangiumDocument
+  /**
+   * True if parser was recreated after validation
+   */
+  afterValidation: boolean
+}
 
-const isError = (d: Diagnostic) => d.severity === DiagnosticSeverity.Error
+type ParsedListener = (event: DidParsedLikeC4LangiumDocument) => void
 
 export class LikeC4ModelParser extends ADisposable {
-  protected cachedParsers = new DefaultWeakMap((doc: LangiumDocument) => this.createParser(doc))
+  #logger = rootLogger.getChild('parser')
+
+  private readonly onDidParsedEmitter: Emitter<DidParsedLikeC4LangiumDocument>
 
   constructor(private services: LikeC4Services) {
     super()
 
     this.onDispose(
-      Disposable.create(() => {
-        this.cachedParsers.clear()
-      }),
+      this.onDidParsedEmitter = new Emitter<DidParsedLikeC4LangiumDocument>(),
+      // Clear cached parser when document is unlinked
+      services.shared.workspace.DocumentBuilder.onDocumentResetBelow(
+        DocumentState.Linked,
+        ({ doc, resetTo, previous }) => {
+          this.#logger.trace(
+            'clear cached parser {doc} on reset below Linked (resetTo: {resetTo}, was: {previous})',
+            {
+              doc: services.shared.workspace.WorkspaceManager.relativePath(doc.uri),
+              resetTo,
+              previous,
+            },
+          )
+          this.cleanParserState(doc)
+        },
+      ),
+      // Parse documents when they are linked
       services.shared.workspace.DocumentBuilder.onDocumentPhase(
         DocumentState.Linked,
         async doc => {
-          if (this.cachedParsers.has(doc)) {
-            logger.trace('clear cached parser {doc} on onDocumentPhase Linked', {
+          if (isParsedLikeC4LangiumDocument(doc)) {
+            this.#logger.warn('Document {doc} was validated, we will reparse it', {
               doc: services.shared.workspace.WorkspaceManager.relativePath(doc.uri),
             })
-            this.cachedParsers.delete(doc)
           }
+          const parser = this.createParser(doc)
+          this.notifyListeners(parser.doc, false)
         },
       ),
-      services.shared.workspace.DocumentBuilder.onBuildPhase(
-        DocumentState.Linked,
-        async docs => {
-          for (const doc of docs) {
-            if (!isLikeC4UserDocument(doc)) {
-              continue
-            }
-            try {
-              // Force create parser for linked document (if not yet created)
-              this.parse(doc)
-            } catch (error) {
-              logWarnError(error)
-            }
-          }
-        },
-      ),
-      // We need to clean up cached parser when document is validated and has errors
-      // Because after that parser takes into account validation results
+      // Parser created at Linked phase does not know about validation errors (there are no diagnostics yet).
+      // Compare with the validation state the parser was created with, not with the previous state of the document:
+      // document may be relinked with the same errors, and parser must be recreated anyway.
       services.shared.workspace.DocumentBuilder.onDocumentPhase(
         DocumentState.Validated,
-        async doc => {
-          if (doc.diagnostics?.some(isError) && this.cachedParsers.has(doc)) {
-            logger.trace('project {project}, Validated: clear cached parser {doc} because of errors', {
-              project: doc.likec4ProjectId,
-              doc: UriUtils.basename(doc.uri),
-            })
-            this.cachedParsers.delete(doc)
+        doc => {
+          if (
+            !isParsedLikeC4LangiumDocument(doc) || !isValidationStateChanged(doc, doc.likec4Parser)
+          ) {
+            return
           }
+          this.createParser(doc)
+          this.notifyListeners(doc, true)
         },
       ),
     )
+  }
+
+  /**
+   * Subscribe to events when document is parsed: when it is linked, and once more after validation
+   * if the validation state differs from the one parser was created with (`afterValidation` is set)
+   */
+  onDocumentParsed(listener: ParsedListener): Disposable {
+    return this.onDidParsedEmitter.event(listener)
+  }
+
+  /**
+   * Subscribe to events when document is reparsed after validation
+   * (validation state differs from the one parser was created with)
+   */
+  onReparsedAfterValidation(listener: ParsedListener): Disposable {
+    return this.onDidParsedEmitter.event(event => {
+      if (event.afterValidation) {
+        listener(event)
+      }
+    })
+  }
+
+  private notifyListeners(doc: ParsedLikeC4LangiumDocument, afterValidation: boolean): void {
+    try {
+      this.onDidParsedEmitter.fire({
+        doc,
+        afterValidation,
+      })
+    } catch (error) {
+      this.#logger.warn('Error in reparsed listener', { error })
+    }
   }
 
   documents(projectId: ProjectId): Stream<ParsedLikeC4LangiumDocument> {
@@ -118,25 +161,36 @@ export class LikeC4ModelParser extends ADisposable {
   }
 
   forDocument(doc: LangiumDocument): DocumentParser {
-    return this.cachedParsers.get(doc)
+    invariant(isLikeC4LangiumDocument(doc), `Document ${doc.uri.toString()} is not a LikeC4 document`)
+    return doc.likec4Parser ??= this.createParser(doc)
+  }
+
+  private cleanParserState(doc: LikeC4LangiumDocument): void {
+    doc.likec4Parser?.dispose()
+    for (const key of LikeC4DocumentPropKeys) {
+      delete doc[key]
+    }
   }
 
   private createParser(doc: LangiumDocument): DocumentParser {
     invariant(isLikeC4LangiumDocument(doc), `Document ${doc.uri.toString()} is not a LikeC4 document`)
+    this.cleanParserState(doc)
     const project = this.services.shared.workspace.ProjectsManager.getProject(doc)
-    const docpath = UriUtils.relative(project.folderUri, doc.uri)
-    logger.trace(`project {project}, create parser {doc}`, {
-      project: project.id,
-      doc: docpath,
-    })
+    const docpath = this.services.shared.workspace.WorkspaceManager.relativePath(doc.uri)
+    if (this.#logger.isEnabledFor('trace')) {
+      this.#logger.trace(`project {project}, create parser {doc}`, {
+        project: project.id,
+        doc: docpath,
+      })
+    }
     if (doc.state < DocumentState.Linked) {
-      logger.warn(`document {doc} is not linked, state is {state}`, {
+      this.#logger.error(`document {doc} is not linked, state is {state}`, {
         doc: docpath,
         state: doc.state,
       })
     }
 
-    const props: Required<Omit<LikeC4DocumentProps, 'diagnostics'>> = {
+    const props: Omit<Required<LikeC4DocumentProps>, 'diagnostics' | 'likec4Parser'> = {
       c4Specification: {
         tags: {},
         elements: {},
@@ -158,23 +212,51 @@ export class LikeC4ModelParser extends ADisposable {
       },
       c4Views: [],
       c4Imports: new MultiMap(Set),
+      c4Diffs: [],
+      c4DescriptionFiles: new Set(),
     }
-    doc = Object.assign(doc, props)
     const parser = new DocumentParser(
       this.services,
-      doc as ParsedLikeC4LangiumDocument,
+      Object.assign(doc, props) as ParsedLikeC4LangiumDocument,
       project,
     )
     try {
       parser.parseSpecification()
       parser.parseImports()
       parser.parseModel()
+      parser.parseDiffs()
       parser.parseDeployment()
       parser.parseGlobals()
       parser.parseViews()
     } catch (error) {
+      this.cleanParserState(doc)
+      this.#logger.warn({
+        message: 'error parsing document',
+        project: project.id,
+        doc: docpath,
+        error,
+      })
       throw new Error(`Error parsing document ${docpath}`, { cause: error })
     }
+    parser.hash = stringHash(parser.docPathInProject)
+    for (const key of LikeC4DocumentPropKeys) {
+      try {
+        if (!hasProp(doc, key) || key === 'likec4Parser') {
+          continue
+        }
+        const value = key === 'c4Imports' ? doc.c4Imports.toJSON() : doc[key]
+        parser.hash = objectHash([parser.hash, value])
+      } catch (error) {
+        this.#logger.warn({
+          message: 'error hashing document property',
+          project: project.id,
+          doc: docpath,
+          property: key,
+          error,
+        })
+      }
+    }
+    doc.likec4Parser = parser
     return parser
   }
 }

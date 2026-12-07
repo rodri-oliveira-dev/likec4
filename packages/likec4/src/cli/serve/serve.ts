@@ -1,9 +1,10 @@
-import { fromWorkspace } from '@likec4/language-services/node'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { startDev } from '@likec4/spa/vite'
+import k from 'tinyrainbow'
+import { normalizePath } from 'vite'
+import { appFromPackage } from '../../vite/app-from-package'
 import { printServerUrls } from '../../vite/printServerUrls'
-import { viteDev } from '../../vite/vite-dev'
+import { relativeToCwd } from '../../vite/utils'
+import { initLikeC4 } from '../utils'
 
 type HandlerParams = {
   /**
@@ -27,8 +28,23 @@ type HandlerParams = {
   title: string | undefined
 
   /**
+   * default color scheme of the app
+   */
+  theme?: 'light' | 'dark' | undefined
+
+  /**
+   * Absolute path to the file with UI customizations
+   */
+  customization?: string | undefined
+
+  /**
+   * The loaded app config, its changes require a restart
+   */
+  appConfigFile?: string | undefined
+
+  /**
    * ip address of the network interface to listen on
-   * @default '127.0.0.1'
+   * @default 'localhost'
    */
   listen?: string | undefined
 
@@ -76,6 +92,9 @@ export async function handler({
   useDotBin,
   webcomponentPrefix,
   title,
+  theme,
+  customization,
+  appConfigFile,
   useHashHistory,
   enableWebcomponent = true,
   enableHMR = true,
@@ -90,23 +109,19 @@ export async function handler({
   if (enableHMR) {
     process.env['NODE_ENV'] = 'development'
   }
-  const languageServices = await fromWorkspace(path, {
-    graphviz: useDotBin ? 'binary' : 'wasm',
-    watch: enableHMR,
-  })
-  const likec4AssetsDir = await mkdtemp(join(tmpdir(), '.likec4-assets-'))
-  // const likec4AssetsDir = join(languageServices.workspace, '.likec4-assets')
-  // await mkdir(likec4AssetsDir, { recursive: true })
+  const languageServices = await initLikeC4({ path, useDotBin, watch: enableHMR })
 
-  const server = await viteDev({
+  const server = await startDev({
+    app: appFromPackage(),
     buildWebcomponent: enableWebcomponent,
     hmr: enableHMR,
     base,
     webcomponentPrefix,
     title,
-    languageServices,
+    theme,
+    customization,
+    likec4: languageServices,
     useHashHistory,
-    likec4AssetsDir,
     listen,
     port,
     hmrPort,
@@ -116,6 +131,17 @@ export async function handler({
 
   server.config.logger.clearScreen('info')
   printServerUrls(server)
+
+  if (appConfigFile) {
+    // The config is applied on start only
+    const configFile = normalizePath(appConfigFile)
+    server.watcher.add(appConfigFile)
+    server.watcher.on('change', (file) => {
+      if (normalizePath(file) === configFile) {
+        server.config.logger.warn(k.yellow(`${relativeToCwd(appConfigFile)} changed, restart to apply`))
+      }
+    })
+  }
 
   // if (!useOverview) {
   //   return

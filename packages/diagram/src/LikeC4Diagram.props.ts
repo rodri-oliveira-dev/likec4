@@ -21,8 +21,8 @@ import type { DiagramApi } from './hooks/useDiagram'
 import type { XYFlowInstance } from './hooks/useXYFlow'
 import type { Types } from './likec4diagram/types'
 
-type Any = t.aux.Any
-type Unknown = t.aux.UnknownLayouted
+type Any = t.Any
+type Unknown = t.UnknownLayouted
 type ViewId<A> = t.aux.ViewId<A>
 type Fqn<A> = t.aux.Fqn<A>
 type RelationId = t.aux.RelationId
@@ -109,6 +109,12 @@ export type ViewPadding = PaddingWithUnit | ViewPaddings
 
 export interface LikeC4DiagramProperties<A extends Any = Unknown> {
   view: LayoutedView<A>
+
+  /**
+   * Project this view belongs to
+   * @default 'default'
+   */
+  projectId?: t.ProjectId | undefined
 
   className?: string | undefined
 
@@ -223,7 +229,7 @@ export interface LikeC4DiagramProperties<A extends Any = Unknown> {
   enableSearch?: boolean | undefined
 
   /**
-   * Enable modal with element details
+   * Enable modal with logical element, deployment node, and deployed instance details.
    * @default false
    */
   enableElementDetails?: boolean | undefined

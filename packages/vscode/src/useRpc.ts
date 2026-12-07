@@ -1,9 +1,10 @@
+import type { Location } from 'vscode'
+import type { DocumentUri } from 'vscode-languageserver-types'
 import {
   BuildDocuments,
   ChangeView,
   DidChangeModelNotification,
   DidChangeProjectsNotification,
-  DidChangeSnapshotNotification,
   DidRequestOpenViewNotification,
   FetchComputedModel,
   FetchProjects,
@@ -13,13 +14,10 @@ import {
   GetDocumentTags,
   LayoutView,
   Locate,
-  RegisterProject,
   ReloadProjects,
   ValidateLayout,
 } from '@likec4/language-server/protocol'
 import { defineService, useDisposable } from 'reactive-vscode'
-import type { Location, Uri } from 'vscode'
-import type { DocumentUri } from 'vscode-languageserver-types'
 import { useExtensionLogger } from './useExtensionLogger'
 import { whenExtensionActive } from './useIsActivated'
 import { useLanguageClient } from './useLanguageClient'
@@ -147,11 +145,6 @@ export const useRpc = defineService(() => {
       await queue(() => client.sendRequest(ReloadProjects.req))
     },
 
-    async registerProject(params: RegisterProject.Params) {
-      const { id } = await queue(() => client.sendRequest(RegisterProject.req, params))
-      return id
-    },
-
     async fetchProjects() {
       const { projects } = await queue(() => client.sendRequest(FetchProjects.req))
       return projects
@@ -159,15 +152,6 @@ export const useRpc = defineService(() => {
 
     async fetchProjectsOverview() {
       return await queue(() => client.sendRequest(FetchProjectsOverview.req))
-    },
-
-    async notifyDidChangeSnapshot(event: 'update' | 'delete', snapshot: Uri) {
-      await client.sendNotification(
-        DidChangeSnapshotNotification.type,
-        {
-          [`${event}` as const]: client.code2ProtocolConverter.asUri(snapshot),
-        } as DidChangeSnapshotNotification.Params,
-      )
     },
   }
 })

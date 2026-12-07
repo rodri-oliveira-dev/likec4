@@ -1,4 +1,5 @@
 import type { NonEmptyReadonlyArray } from '@likec4/core'
+import type { BaseNodePropsWithData } from '../../base/types'
 import { css, cx } from '@likec4/styles/css'
 import { Box, HStack } from '@likec4/styles/jsx'
 import { hstack } from '@likec4/styles/patterns'
@@ -8,7 +9,6 @@ import { NodeToolbar, Position, useStore } from '@xyflow/react'
 import { deepEqual } from 'fast-equals'
 import { type ComponentPropsWithoutRef, forwardRef, memo, useCallback, useEffect } from 'react'
 import { hasAtLeast } from 'remeda'
-import type { BaseNodePropsWithData } from '../../base/types'
 import { useCurrentZoomAtLeast } from '../../hooks/useXYFlow'
 import { stopPropagation } from '../../utils/xyflow'
 
@@ -175,50 +175,52 @@ function WithElementTags({
           />
         ))}
       </div>
-      <NodeToolbar isVisible={isVisible} align="start" position={Position.Bottom}>
-        <HStack
-          ref={tagsToolbarRef}
-          css={{
-            gap: '0.5',
-            alignItems: 'baseline',
-            flexWrap: 'wrap',
-            pb: 'sm',
-            translate: 'auto',
-            x: '[-8px]',
-          }}
-          style={{
-            maxWidth,
-          }}
-        >
-          {tags.map((tag) => (
-            <ElementTag
-              key={tag}
-              tag={tag}
-              cursor="pointer"
-              className={css({
-                userSelect: 'none',
-                ...(zoomIsLargeEnough && {
-                  fontSize: 'lg',
-                  borderRadius: 'sm',
-                  px: '1.5', // 6px
-                }),
-              })}
-              onClick={onTagClick
-                ? ((e) => {
-                  e.stopPropagation()
-                  onTagClick(`#${tag}`)
-                })
-                : undefined}
-              onMouseEnter={onTagMouseEnter
-                ? () => onTagMouseEnter(`#${tag}`)
-                : undefined}
-              onMouseLeave={onTagMouseLeave
-                ? () => onTagMouseLeave(`#${tag}`)
-                : undefined}
-            />
-          ))}
-        </HStack>
-      </NodeToolbar>
+      {isVisible && (
+        <NodeToolbar align="start" position={Position.Bottom}>
+          <HStack
+            ref={tagsToolbarRef}
+            css={{
+              gap: '0.5',
+              alignItems: 'baseline',
+              flexWrap: 'wrap',
+              pb: 'sm',
+              translate: 'auto',
+              x: '[-8px]',
+            }}
+            style={{
+              maxWidth,
+            }}
+          >
+            {tags.map((tag) => (
+              <ElementTag
+                key={tag}
+                tag={tag}
+                cursor="pointer"
+                className={css({
+                  userSelect: 'none',
+                  ...(zoomIsLargeEnough && {
+                    fontSize: 'lg',
+                    borderRadius: 'sm',
+                    px: '1.5', // 6px
+                  }),
+                })}
+                onClick={onTagClick
+                  ? ((e) => {
+                    e.stopPropagation()
+                    onTagClick(`#${tag}`)
+                  })
+                  : undefined}
+                onMouseEnter={onTagMouseEnter
+                  ? () => onTagMouseEnter(`#${tag}`)
+                  : undefined}
+                onMouseLeave={onTagMouseLeave
+                  ? () => onTagMouseLeave(`#${tag}`)
+                  : undefined}
+              />
+            ))}
+          </HStack>
+        </NodeToolbar>
+      )}
     </>
   )
 }

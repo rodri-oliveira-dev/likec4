@@ -1,8 +1,8 @@
-import { nonexhaustive } from '@likec4/core'
-import type { ValidationCheck } from 'langium'
-import { isNumber, isString } from 'remeda'
-import { ast } from '../ast'
+import type { AstNode, ValidationCheck } from 'langium'
 import type { LikeC4Services } from '../module'
+import { nonexhaustive } from '@likec4/core'
+import { isNumber, isString } from 'remeda'
+import { ast, resolveDescriptionFile } from '../ast'
 import { tryOrLog } from './_shared'
 
 export const opacityPropertyRuleChecks = (
@@ -107,4 +107,68 @@ export const colorLiteralRuleChecks = (_: LikeC4Services): ValidationCheck<ast.C
     }
     nonexhaustive(node)
   }
+}
+
+/**
+ * Whether the node carries a description of its own.
+ *
+ * A relation keeps its inline description in the header (`a -> b 'title' 'description'`) instead of a
+ * `description` property of its body, so the conflict with `descriptionFile` is found one level up.
+ */
+function hasInlineDescription(node: AstNode | undefined): boolean {
+  return !!node && 'description' in node && typeof node.description === 'string' &&
+    node.description.trim() !== ''
+}
+
+/**
+ * `descriptionFile` refers to a file: it is read here (and stays cached, see `LikeC4DescriptionFiles`),
+ * so a file that cannot be read is reported on the property. The parser drops a reference that is
+ * reported, and stays silent.
+ */
+export const descriptionFileRuleChecks = (
+  services: LikeC4Services,
+): ValidationCheck<ast.DescriptionFileProperty> => {
+  // Services are created lazily: touching the service here makes sure it exists before the first
+  // document is parsed, and tracks the references of every document
+  const descriptionFiles = services.likec4.DescriptionFiles
+  return tryOrLog(async (node, accept) => {
+    const value = node.value?.trim()
+    if (!value) {
+      accept('error', `File name is empty`, { node, property: 'value' })
+      return
+    }
+
+    const resolved = resolveDescriptionFile(node)
+    if (!resolved) {
+      accept('error', `File "${value}" cannot be resolved`, { node, property: 'value' })
+      return
+    }
+
+    if (!services.shared.workspace.WorkspaceManager.isInsideWorkspace(resolved)) {
+      accept('error', `File "${value}" is outside of the workspace`, { node, property: 'value' })
+      return
+    }
+
+    const file = descriptionFiles.read(resolved)
+    if (descriptionFiles.hasError(file)) {
+      accept('error', file.content.error, { node, property: 'value' })
+      return
+    }
+
+    if (file.content.md.trimEnd() === '') {
+      accept('error', `File "${value}" is empty`, { node, property: 'value' })
+      return
+    }
+
+    const container = node.$container
+    const hasDescription = hasInlineDescription(container) || hasInlineDescription(container.$container) ||
+      (container.props.some(p => ast.isStringProperty(p) && p.key === 'description'))
+    if (hasDescription) {
+      accept('error', `Only one of "description" and "descriptionFile" is allowed`, {
+        node,
+        property: 'key',
+      })
+      return
+    }
+  })
 }

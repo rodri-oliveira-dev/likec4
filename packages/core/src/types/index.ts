@@ -1,7 +1,5 @@
 export type * from './_common'
 
-export { exact } from './_common'
-
 export type * as aux from './_aux'
 
 export type {
@@ -10,6 +8,7 @@ export type {
   AnyComputed,
   AnyLayouted,
   AnyParsed,
+  AnySpec,
   Aux,
   AuxComputed,
   AuxLayouted,
@@ -19,9 +18,8 @@ export type {
   UnknownComputed,
   UnknownLayouted,
   UnknownParsed,
+  UnknownSpec,
 } from './_aux'
-
-export { preferDescription, preferSummary } from './_aux'
 
 export type * from '../geometry'
 export { BBox, RectBox } from '../geometry'
@@ -33,6 +31,7 @@ export * from './fqnRef'
 export * from './global'
 export * from './model-data'
 export * from './model-deployment'
+export * from './model-diff'
 export * from './model-dump'
 export * from './model-logical'
 export * from './model-spec'
@@ -54,13 +53,29 @@ export * as scalar from './scalar'
 
 export type * from '../styles/types'
 
-export { RichText, type RichTextEmpty, type RichTextOrEmpty } from './RichText'
+export {
+  isRichText,
+  RichText,
+  type RichTextEmpty,
+  type RichTextNonEmpty,
+  type RichTextOrEmpty,
+} from './RichText'
+
+export type { MarkdownRef, MarkdownRefTitleResolver } from '../utils/markdown'
 
 export type * from './guards'
 export {
   hasChildren,
   hasProp,
   isAnyOf,
+  isLayoutedStage,
   isNonEmptyArray,
+  isOnStage,
   isString,
 } from './guards'
+
+export {
+  exact,
+  preferDescription,
+  preferSummary,
+} from './helpers'

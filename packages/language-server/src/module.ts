@@ -1,7 +1,4 @@
-import { onNextTick } from '@likec4/core/utils'
-import { type GraphvizPort, QueueGraphvizLayoter } from '@likec4/layouts'
 import type { Module } from 'langium'
-import { DocumentState, inject, WorkspaceCache } from 'langium'
 import type {
   DefaultSharedModuleContext,
   LangiumServices,
@@ -9,8 +6,6 @@ import type {
   PartialLangiumServices,
   PartialLangiumSharedServices,
 } from 'langium/lsp'
-import { createDefaultModule, createDefaultSharedModule } from 'langium/lsp'
-import { LikeC4DocumentationProvider } from './documentation'
 import type {
   FileSystemModuleContext,
   FileSystemProvider,
@@ -18,6 +13,12 @@ import type {
   LikeC4ManualLayouts,
   LikeC4ManualLayoutsModuleContext,
 } from './filesystem'
+import type { LikeC4Views, LikeC4ViewsModuleContext } from './views'
+import { type GraphvizPort, QueueGraphvizLayoter } from '@likec4/layouts'
+import { loggable } from '@likec4/log'
+import { DocumentState, inject, WorkspaceCache } from 'langium'
+import { createDefaultModule, createDefaultSharedModule } from 'langium/lsp'
+import { LikeC4DocumentationProvider } from './documentation'
 import { NoFileSystem, NoLikeC4ManualLayouts, NoopFileSystemProvider } from './filesystem/noop'
 import { LikeC4Formatter } from './formatting/LikeC4Formatter'
 import {
@@ -25,27 +26,32 @@ import {
   LikeC4GeneratedSharedModule,
 } from './generated/module'
 import { type LikeC4LanguageServices, DefaultLikeC4LanguageServices } from './LikeC4LanguageServices'
+import { logger } from './logger'
 import {
   LikeC4CodeActionProvider,
   LikeC4CodeLensProvider,
   LikeC4CompletionProvider,
+  LikeC4DefinitionProvider,
   LikeC4DocumentHighlightProvider,
   LikeC4DocumentLinkProvider,
   LikeC4DocumentSymbolProvider,
   LikeC4HoverProvider,
   LikeC4SemanticTokenProvider,
 } from './lsp'
+import { LikeC4ExecuteCommandHandler } from './lsp/ExecuteCommandHandler'
 import {
   type LikeC4ModelBuilder,
   DefaultLikeC4ModelBuilder,
   DeploymentsIndex,
   FqnIndex,
   LastSeenArtifacts,
+  LikeC4DescriptionFiles,
   LikeC4ModelLocator,
   LikeC4ModelParser,
   LikeC4ValueConverter,
 } from './model'
 import { LikeC4ModelChanges } from './model-change/ModelChanges'
+import { LikeC4ModelDiffs, LikeC4ModelEdits, LikeC4RemovalImpact, trackClientCapabilities } from './model-diff'
 import {
   LikeC4NameProvider,
   LikeC4ScopeComputation,
@@ -53,16 +59,20 @@ import {
 } from './references'
 import { Rpc } from './Rpc'
 import {
+  LikeC4DocumentUpdateHandler,
   NodeKindProvider,
   WorkspaceSymbolProvider,
 } from './shared'
 import { LikeC4DocumentValidator, registerValidationChecks } from './validation'
-import type { LikeC4Views, LikeC4ViewsModuleContext } from './views'
 import { DefaultLikeC4Views, WithWasmGraphviz } from './views'
 import {
+  type Unstorage,
+  type UnstorageModuleContext,
   IndexManager,
   LangiumDocuments,
+  LikeC4DocumentBuilder,
   LikeC4WorkspaceManager,
+  MemoryUnstorage,
   ProjectsManager,
 } from './workspace'
 
@@ -74,8 +84,10 @@ type Constructor<T, Arguments extends unknown[] = any[]> = new(...arguments_: Ar
 
 interface LikeC4AddedSharedServices {
   lsp: {
+    DocumentUpdateHandler: LikeC4DocumentUpdateHandler
     NodeKindProvider: NodeKindProvider
     WorkspaceSymbolProvider: WorkspaceSymbolProvider
+    ExecuteCommandHandler: LikeC4ExecuteCommandHandler
   }
   workspace: {
     // WorkspaceCache on Validated state
@@ -84,17 +96,38 @@ interface LikeC4AddedSharedServices {
     IndexManager: IndexManager
     LangiumDocuments: LangiumDocuments
     WorkspaceManager: LikeC4WorkspaceManager
+    DocumentBuilder: LikeC4DocumentBuilder
     FileSystemProvider: FileSystemProvider
     FileSystemWatcher: FileSystemWatcher
     ManualLayouts: LikeC4ManualLayouts
+    Unstorage: Unstorage
   }
 }
 
 export type LikeC4SharedServices = LangiumSharedServices & LikeC4AddedSharedServices
+/**
+ * Workspace settings, known before the workspace is initialized
+ */
+export interface WorkspaceSettings {
+  /**
+   * Projects (by id) the consumer works with.
+   * The whole workspace is still parsed, for now the filter only picks the default project:
+   * if there is a single project, it owns documents outside of every project,
+   * and is used when no project is specified.
+   */
+  includeProjects?: ReadonlyArray<string> | undefined
+}
+
+export type WorkspaceSettingsModuleContext = {
+  workspaceSettings?: WorkspaceSettings | undefined
+}
+
 export type LikeC4SharedModuleContext =
   & Omit<DefaultSharedModuleContext, 'fileSystemProvider'>
   & FileSystemModuleContext
   & LikeC4ManualLayoutsModuleContext
+  & UnstorageModuleContext
+  & WorkspaceSettingsModuleContext
 
 function createLikeC4SharedModule(context: LikeC4SharedModuleContext): Module<
   LikeC4SharedServices,
@@ -102,18 +135,22 @@ function createLikeC4SharedModule(context: LikeC4SharedModuleContext): Module<
 > {
   return ({
     lsp: {
+      DocumentUpdateHandler: services => new LikeC4DocumentUpdateHandler(services),
       NodeKindProvider: services => new NodeKindProvider(services),
       WorkspaceSymbolProvider: services => new WorkspaceSymbolProvider(services),
+      ExecuteCommandHandler: services => new LikeC4ExecuteCommandHandler(services),
     },
     workspace: {
       Cache: services => new WorkspaceCache(services, DocumentState.Validated),
       IndexManager: services => new IndexManager(services),
       LangiumDocuments: services => new LangiumDocuments(services),
-      ProjectsManager: services => new ProjectsManager(services),
+      ProjectsManager: services => new ProjectsManager(services, context.workspaceSettings),
       WorkspaceManager: services => new LikeC4WorkspaceManager(services),
+      DocumentBuilder: services => new LikeC4DocumentBuilder(services),
       FileSystemProvider: services => context.fileSystemProvider(services),
       FileSystemWatcher: services => context.fileSystemWatcher(services),
       ManualLayouts: services => context.manualLayouts(services),
+      Unstorage: services => context.unstorage(services),
     },
   })
 }
@@ -130,6 +167,7 @@ export interface LikeC4AddedServices {
   }
   Rpc: Rpc
   likec4: {
+    DescriptionFiles: LikeC4DescriptionFiles
     LanguageServices: LikeC4LanguageServices
     Views: LikeC4Views
     Graphviz: GraphvizPort
@@ -140,11 +178,15 @@ export interface LikeC4AddedServices {
     ModelBuilder: LikeC4ModelBuilder
     ModelLocator: LikeC4ModelLocator
     ModelChanges: LikeC4ModelChanges
+    ModelDiffs: LikeC4ModelDiffs
+    ModelEdits: LikeC4ModelEdits
+    RemovalImpact: LikeC4RemovalImpact
     LastSeen: LastSeenArtifacts
   }
   lsp: {
     // RenameProvider: LikeC4RenameProvider
     CompletionProvider: LikeC4CompletionProvider
+    DefinitionProvider: LikeC4DefinitionProvider
     DocumentHighlightProvider: LikeC4DocumentHighlightProvider
     DocumentSymbolProvider: LikeC4DocumentSymbolProvider
     SemanticTokenProvider: LikeC4SemanticTokenProvider
@@ -190,6 +232,7 @@ export function createLikeC4Module(
     },
     Rpc: bind(Rpc),
     likec4: {
+      DescriptionFiles: bind(LikeC4DescriptionFiles),
       LanguageServices: bind(DefaultLikeC4LanguageServices),
       Graphviz: (services: LikeC4Services) => context.graphviz(services),
       Layouter: (services: LikeC4Services) => {
@@ -204,11 +247,15 @@ export function createLikeC4Module(
       ModelParser: bind(LikeC4ModelParser),
       ModelBuilder: bind(DefaultLikeC4ModelBuilder),
       ModelLocator: bind(LikeC4ModelLocator),
+      ModelDiffs: bind(LikeC4ModelDiffs),
+      ModelEdits: bind(LikeC4ModelEdits),
+      RemovalImpact: bind(LikeC4RemovalImpact),
       LastSeen: bind(LastSeenArtifacts),
     },
     lsp: {
       // RenameProvider: bind(LikeC4RenameProvider),
       CompletionProvider: bind(LikeC4CompletionProvider),
+      DefinitionProvider: bind(LikeC4DefinitionProvider),
       DocumentHighlightProvider: bind(LikeC4DocumentHighlightProvider),
       DocumentSymbolProvider: bind(LikeC4DocumentSymbolProvider),
       SemanticTokenProvider: bind(LikeC4SemanticTokenProvider),
@@ -296,7 +343,10 @@ export function createLanguageServices<I1, I2, I3, I extends I1 & I2 & I3 & Like
     // Therefore, initialize the configuration provider instantly
     void shared.workspace.ConfigurationProvider.initialized({})
   } else {
-    onNextTick(() => shared.workspace.WorkspaceManager.ready.then(() => likec4.Rpc.init()))
+    trackClientCapabilities(shared)
+    shared.workspace.WorkspaceManager.ready.then(() => likec4.Rpc.init()).catch((error) => {
+      logger.error(loggable(error))
+    })
   }
 
   return { shared, likec4 }
@@ -311,6 +361,7 @@ export function createSharedServices(context: Partial<LanguageServicesContext> =
   const moduleContext = {
     ...NoFileSystem,
     ...NoLikeC4ManualLayouts,
+    ...MemoryUnstorage,
     ...context,
   }
   return inject(

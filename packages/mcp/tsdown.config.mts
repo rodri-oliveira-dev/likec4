@@ -1,5 +1,5 @@
-import { defineConfig } from '@likec4/devops/tsdown'
 import { createRequire } from 'node:module'
+import { defineConfig } from '@likec4/devops/tsdown'
 
 const require = createRequire(import.meta.url)
 
@@ -13,6 +13,12 @@ export default defineConfig([
     inputOptions: {
       resolve: {
         conditionNames: ['production', 'sources', 'node', 'import', 'default'],
+      },
+      onLog(level, log, defaultHandler) {
+        if (log.code === 'MODULE_LEVEL_DIRECTIVE') {
+          return // Ignore module level directive warnings
+        }
+        defaultHandler(level, log) // otherwise, just print the log
       },
     },
     dts: false,
@@ -37,6 +43,9 @@ export default defineConfig([
       alwaysBundle: [/.*/],
     },
     inputOptions: {
+      resolve: {
+        conditionNames: ['sources', 'module', 'import', 'default'],
+      },
       onLog(level, log, defaultHandler) {
         if (log.code === 'MODULE_LEVEL_DIRECTIVE') {
           return // Ignore module level directive warnings

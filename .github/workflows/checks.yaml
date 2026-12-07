@@ -20,13 +20,19 @@ jobs:
     timeout-minutes: 5
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: 🛠️ bootstrap
         uses: ./.github/actions/bootstrap
 
       - name: 🤖 agent instructions
         run: pnpm check:agent-instructions
+
+      - name: 📦 react bundle dependencies
+        run: pnpm check:react-bundle-deps
+
+      - name: 🧩 skills
+        run: pnpm check:skills
 
       - name: ʦ typecheck
         run: pnpm ci:typecheck
@@ -48,7 +54,7 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: 🛠️ bootstrap
         uses: ./.github/actions/bootstrap
@@ -85,7 +91,7 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -95,7 +101,7 @@ jobs:
           NODE_ENV: development
 
       - name: 🛠️ Setup node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version-file: .tool-versions
           cache: 'pnpm'
@@ -129,7 +135,7 @@ jobs:
     timeout-minutes: 20
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: Runner platform
         run: |
@@ -152,7 +158,7 @@ jobs:
     timeout-minutes: 20
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: 🛠️ bootstrap
         uses: ./.github/actions/bootstrap
@@ -170,7 +176,7 @@ jobs:
     timeout-minutes: 5
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: 🛠️ bootstrap
         uses: ./.github/actions/bootstrap
@@ -192,7 +198,7 @@ jobs:
       - check-types
       - check-tests
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: 🛠️ bootstrap
         uses: ./.github/actions/bootstrap
@@ -216,7 +222,7 @@ jobs:
       - check-types
       - check-tests
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: 🛠️ bootstrap
         uses: ./.github/actions/bootstrap
@@ -241,7 +247,7 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: 🛠️ Setup pnpm
         uses: pnpm/action-setup@v6
@@ -249,7 +255,7 @@ jobs:
           NODE_ENV: development
 
       - name: 🛠️ Setup node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version-file: .tool-versions
           cache: 'pnpm'
@@ -265,7 +271,6 @@ jobs:
         run: |
           pnpm install
           pnpm add \
-            ../packages/core/package.tgz \
             ../packages/icons/package.tgz \
             ../packages/likec4/package.tgz
           pnpm install:chromium
@@ -311,7 +316,7 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
       - name: 🛠️ Setup pnpm
         uses: pnpm/action-setup@v6
@@ -319,7 +324,7 @@ jobs:
           NODE_ENV: development
 
       - name: 🛠️ Setup node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version-file: .tool-versions
           cache: 'pnpm'
@@ -335,7 +340,6 @@ jobs:
         run: |
           pnpm install
           pnpm add \
-            ../packages/core/package.tgz \
             ../packages/icons/package.tgz \
             ../packages/likec4/package.tgz
           pnpm bootstrap

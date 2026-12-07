@@ -1,5 +1,5 @@
-import { hasAtLeast, isEmptyish, isNumber, isString, isTruthy } from 'remeda'
 import type { Tagged } from 'type-fest'
+import { hasAtLeast, isEmptyish, isNumber, isString, isTruthy } from 'remeda'
 import { invariant } from '../utils'
 
 export type ProjectId<T = string> = Tagged<T, 'ProjectID'>
@@ -60,7 +60,7 @@ export function flattenMarkdownOrString(value: MarkdownOrString | string | undef
   return isTruthy(content?.trim()) ? content : null
 }
 
-export type BuiltInIcon = 'none' | `${'aws' | 'azure' | 'gcp' | 'tech' | 'bootstrap'}:${string}`
+export type BuiltInIcon = 'none' | `${'aws' | 'azure' | 'gcp' | 'md' | 'tech' | 'bootstrap'}:${string}`
 export type Icon = Tagged<string, 'Icon'> | BuiltInIcon
 export const NoneIcon: Icon = 'none'
 export type IconUrl = Icon
@@ -198,5 +198,5 @@ export function StepPath(...segments: Array<string | number | [number, string] |
     })
   invariant(hasAtLeast(filtered, 1), 'StepPath must have at least one segment')
   const p = filtered.join('.')
-  return (!p.startsWith('step-') ? `step-${p}` : p) as StepPath
+  return isStepPath(p) ? p : `step-${p}` as StepPath
 }

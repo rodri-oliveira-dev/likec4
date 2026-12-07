@@ -1,11 +1,12 @@
+import type { Token, Tokens } from '@likec4/styles/types'
 import { css } from '@likec4/styles/css'
-import type { Token, TokenCategory, Tokens } from '@likec4/styles/tokens'
 import { token } from '@likec4/styles/tokens'
 import {
   type CSSVariablesResolver,
   type DefaultMantineColor,
   type MantineColorsTuple,
   type MantineProviderProps,
+  ActionBar,
   Card,
   Code,
   createTheme,
@@ -31,7 +32,7 @@ const tshirts = ['xs', 'sm', 'md', 'lg', 'xl'] as const
 type TShirtSize = (typeof tshirts)[number]
 type WithTShirtSize = {
   [K in keyof Tokens]: TShirtSize extends Tokens[K] ? K : never
-}[TokenCategory]
+}[keyof Tokens]
 
 const sizes = (tokenCategory: WithTShirtSize) => {
   return Object.fromEntries(tshirts.map((size) => [
@@ -149,6 +150,18 @@ const likec4Theme = createTheme({
         closeDelay: 120,
         offset: 8,
       },
+      classNames: {
+        tooltip: css({
+          shadow: {
+            base: 'sm',
+            _dark: 'lg',
+          },
+          _dark: {
+            bg: 'surface.canvas',
+            border: 'subtle',
+          },
+        }),
+      },
     }),
     SegmentedControl: SegmentedControl.extend({
       vars: (theme, props) => ({
@@ -166,6 +179,12 @@ const likec4Theme = createTheme({
       },
     }),
     Menu: Menu.extend({
+      defaultProps: {
+        radius: 'sm',
+        shadow: 'lg',
+      },
+    }),
+    ActionBar: ActionBar.extend({
       defaultProps: {
         radius: 'sm',
         shadow: 'lg',

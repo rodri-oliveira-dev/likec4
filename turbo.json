@@ -20,11 +20,12 @@
   "tasks": {
     // This is transit node - https://turborepo.dev/docs/core-concepts/package-and-task-graph#transit-nodes
     "sources": {
-      "dependsOn": ["^sources"]
+      "dependsOn": ["^sources"],
+      "outputLogs": "new-only"
     },
     "generate": {
-      "inputs": ["$TURBO_DEFAULT$", "!**/*.md"],
-      "outputs": [],
+      "dependsOn": ["^generate"],
+      "outputLogs": "new-only"
     },
     "typecheck": {
       "dependsOn": [
@@ -46,7 +47,6 @@
     "test": {
       "dependsOn": [
         "sources",
-        "^generate",
         "generate"
       ],
       "inputs": [
@@ -59,7 +59,6 @@
     "build": {
       "dependsOn": [
         "sources",
-        "^generate",
         "generate",
         "^build"
       ],
@@ -85,6 +84,7 @@
       "outputs": [
         "*.tgz"
       ],
+      "cache": false,
       "outputLogs": "new-only"
     },
     "lint:package": {

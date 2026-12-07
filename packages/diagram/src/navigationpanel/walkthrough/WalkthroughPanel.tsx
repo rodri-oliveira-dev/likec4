@@ -7,8 +7,8 @@ import {
 import { AnimatePresence, m } from 'motion/react'
 import { memo } from 'react'
 import { isNonNull, isTruthy } from 'remeda'
-import { Markdown } from '../../base-primitives'
-import { selectDiagramContext, useDiagramSelector, useDiagramSnapshot } from '../../hooks/useDiagram'
+import { MarkdownWithRefs } from '../../components/markdown'
+import { selectDiagramContext, useDiagramSelector } from '../../hooks/useDiagram'
 
 const SectionHeader = styled('div', {
   base: {
@@ -78,7 +78,7 @@ export const WalkthroughPanel = memo(() => {
         >
           <ScrollAreaAutosize type="scroll" overscrollBehavior="contain">
             <SectionHeader>Notes</SectionHeader>
-            <Markdown
+            <MarkdownWithRefs
               value={notes}
               fontSize="sm"
               emptyText="No description"

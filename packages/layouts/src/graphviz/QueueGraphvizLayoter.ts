@@ -1,11 +1,11 @@
 import type { AnyAux } from '@likec4/core'
 import type { ComputedProjectsView, LayoutedProjectsView } from '@likec4/core/compute-view'
+import type { CancellationToken } from './types'
 import { promiseNextTick } from '@likec4/core/utils'
 import { rootLogger } from '@likec4/log'
 import PQueue from 'p-queue'
 import { chunk, only, randomString } from 'remeda'
 import { type GraphvizPort, type LayoutResult, type LayoutTaskParams, GraphvizLayouter } from './GraphvizLayoter'
-import type { CancellationToken } from './types'
 
 export class QueueGraphvizLayoter extends GraphvizLayouter {
   private queue: PQueue
@@ -139,7 +139,6 @@ export class QueueGraphvizLayoter extends GraphvizLayouter {
         if (chunks.length > 1) {
           logger.trace`processing chunk ${chunkIndex} of ${chunks.length} (chunk size: ${achunk.length})`
         }
-        const signal = AbortSignal.timeout(30_000)
         await this.queue.addAll(
           achunk.map(task => async ({ signal }) => {
             // In WASM, we can't run tasks in parallel, and we don't want start task immediately
@@ -163,9 +162,13 @@ export class QueueGraphvizLayoter extends GraphvizLayouter {
               throw error
             }
           }),
-          { signal, throwOnTimeout: false },
+          { throwOnTimeout: true },
         )
-        signal.throwIfAborted()
+        // this batch may have been cancelled
+        if (params.cancelToken?.isCancellationRequested) {
+          logger.trace`cancellation requested`
+          return results
+        }
       }
       logger.trace`batch layout done`
       return results

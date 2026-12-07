@@ -1,11 +1,10 @@
+import type { Compound, Rect, Spacing, Step } from './_types'
 import {
   type BBox,
   type DiagramNode,
   type DynamicViewFlow,
   type NonEmptyArray,
-  flowAncestors,
   flowGuards,
-  hasProp,
   StepPath,
 } from '@likec4/core/types'
 import { invariant, nonexhaustive, nonNullable } from '@likec4/core/utils'
@@ -21,7 +20,6 @@ import {
   only,
   pipe,
 } from 'remeda'
-import type { Compound, Rect, Spacing, Step } from './_types'
 import {
   ACTOR_GAP,
   COLUMN_GAP,

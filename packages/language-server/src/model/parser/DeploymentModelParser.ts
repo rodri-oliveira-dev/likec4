@@ -1,4 +1,5 @@
 import type * as c4 from '@likec4/core'
+import type { WithExpressionV2 } from './FqnRefParser'
 import {
   exact,
   FqnRef,
@@ -20,7 +21,6 @@ import {
 } from '../../ast'
 
 import { stringHash } from '../../utils/stringHash'
-import type { WithExpressionV2 } from './FqnRefParser'
 
 export type WithDeploymentModel = ReturnType<typeof DeploymentModelParser>
 
@@ -108,6 +108,7 @@ export function DeploymentModelParser<TBase extends WithExpressionV2>(B: TBase) 
         kind,
         title: title ?? nameFromFqn(id),
         ...descAndTech,
+        ...this.parseDescriptionFile(astNode.body),
         tags,
         links,
         style,
@@ -148,6 +149,7 @@ export function DeploymentModelParser<TBase extends WithExpressionV2>(B: TBase) 
         ...baseProps,
         style,
         metadata,
+        ...this.parseDescriptionFile(astNode.body),
       })
     }
 
@@ -230,6 +232,7 @@ export function DeploymentModelParser<TBase extends WithExpressionV2>(B: TBase) 
         isBidirectional: astNode.isBidirectional || undefined,
         ...titleDescAndTech,
         metadata,
+        ...this.parseDescriptionFile(astNode.body),
         kind,
         tags,
         links,

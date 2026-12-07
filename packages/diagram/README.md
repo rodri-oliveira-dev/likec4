@@ -25,6 +25,7 @@ Contents:
   - [With PandaCSS](#with-pandacss)
   - [Usage](#usage)
 - [Customization](#customization)
+  - [UI slots (experimental)](#ui-slots-experimental)
   - [Node renderer](#custom-node-renderer)
   - [Styles](#custom-styles)
 
@@ -34,6 +35,8 @@ Diagram requires instance of `LikeC4Model.Layouted` to render.\
 You need to prepare it and wrap your diagram with`LikeC4ModelProvider` component.
 
 See [📖 Documentation](https://likec4.dev/tooling/react/#likec4modelprovider) for examples.
+
+## Bundled version
 
 ### LikeC4View
 
@@ -49,7 +52,7 @@ import { likec4model } from './likec4-model.ts'
 
 function App() {
   return (
-    <LikeC4ModelProvider model={likec4model}>
+    <LikeC4ModelProvider likec4model={likec4model}>
       <LikeC4View
         viewId="index1"
         onNodeClick={(nodeId) => console.log(nodeId)}
@@ -66,7 +69,7 @@ See [LikeC4ViewProps](./src/LikeC4View.tsx) for available props.
 You may need to import icons, if you use built-in node renderers.
 
 ```tsx
-import { type ElementIconRenderer, LikeC4, LikeC4ModelProvider, LikeC4View } from '@likec4/diagram'
+import { type ElementIconRenderer, LikeC4ModelProvider, LikeC4View } from '@likec4/diagram'
 import { lazy, Suspense } from 'react'
 
 // Better to lazy load icons, bundle is quite large at the moment
@@ -82,7 +85,7 @@ const IconRenderer: ElementIconRenderer = (props) => {
 
 function App() {
   return (
-    <LikeC4ModelProvider model={likec4model}>
+    <LikeC4ModelProvider likec4model={likec4model}>
       <LikeC4View
         viewId="index1"
         renderIcon={IconRenderer}
@@ -103,7 +106,7 @@ import { ReactLikeC4, LikeC4ModelProvider } from '@likec4/diagram'
 function App() {
   const [viewId, setViewId] = useState('index')
   return (
-    <LikeC4ModelProvider model={likec4model}>
+    <LikeC4ModelProvider likec4model={likec4model}>
       <ReactLikeC4
         viewId={viewId}
         pannable
@@ -124,8 +127,8 @@ function App() {
 
 ### `likec4/react`
 
-Package `likec4/react` re-exports everything from Bundled version.\
-It also re-exports `likec4/icons/all`.
+If you already use the [`likec4`](https://www.npmjs.com/package/likec4) package, you do not need to install this one:
+`likec4/react` exports everything from `@likec4/diagram` and `@likec4/diagram/custom`.
 
 ## Library version
 
@@ -171,14 +174,15 @@ Here are the options:
 
 ### With PandaCSS
 
+The preset requires Panda CSS 2. If you use Panda CSS 1, upgrade to Panda CSS 2 before you add it.
+
 ```bash
-pnpm add @likec4/styles
+pnpm add @likec4/styles @likec4/style-preset @pandacss/preset-base
 ```
 
 Configure your `panda.config.ts`:
 
 ```ts
-import likec4preset from '@likec4/styles/preset'
 import { defineConfig } from '@pandacss/dev'
 
 export default defineConfig({
@@ -191,7 +195,8 @@ export default defineConfig({
     '@likec4/styles',
   ],
   presets: [
-    likec4preset,
+    '@pandacss/preset-base',
+    '@likec4/style-preset',
   ],
   theme: {
     extend: {
@@ -327,6 +332,55 @@ actions that modify a saved manual layout.
 
 ## Customization
 
+There are two customization layers:
+
+1. **UI slots** — replace or wrap shell components (`LikeC4Diagram`, logos, …) via `createCustomization`
+2. **Node renderers** — customize how individual diagram nodes are drawn via `renderNodes`
+
+### UI slots (experimental)
+
+> [!WARNING]
+> Experimental API — slot names and helper signatures may change.
+
+Wrap your diagram tree with the provider returned by `createCustomization`, and define overrides with `customizeComponents`.
+
+- **replace** — provide a component with the same props as the slot
+- **wrap** — use `wrap` from `customizeComponents`; your component receives `{ Original, ...props }`
+
+```tsx
+import { LikeC4ModelProvider, LikeC4View } from '@likec4/diagram'
+import { createCustomization, customizeComponents } from '@likec4/diagram/custom'
+
+const Customization = createCustomization({
+  components: customizeComponents(({ wrap }) => ({
+    // Replace the logo SVG entirely
+    Logo: (props) => (
+      <svg {...props}>
+        <text>Brand</text>
+      </svg>
+    ),
+    // Wrap the diagram to inject default props
+    LikeC4View: wrap(({ Original, ...props }) => <Original {...props} pannable={false} />),
+  })),
+})
+
+function App() {
+  return (
+    <Customization>
+      <LikeC4ModelProvider likec4model={likec4model}>
+        <LikeC4View viewId="index" />
+      </LikeC4ModelProvider>
+    </Customization>
+  )
+}
+```
+
+Registered slots today: `LikeC4Diagram`, `LikeC4View`, `ReactLikeC4`, `Logo`, `LogoIcon`, `ElementShape`.
+
+Call `createCustomization` at module scope, not during render.
+
+When using the bundled React package, import the same helpers from `likec4/react`.
+
 ### Custom node renderer
 
 LikeC4Diagram can use custom node renderers.\
@@ -337,11 +391,11 @@ See [customNodes.tsx](./src/custom/customNodes.tsx) for examples.
 import { LikeC4Diagram } from '@likec4/diagram'
 import {
   ElementActions,
+  ElementData,
   ElementDetailsButtonWithHandler,
   elementNode,
   ElementNodeContainer,
   ElementShape,
-  ElementTitle,
   ElementToolbar,
   IfNotReadOnly,
 } from '@likec4/diagram/custom'
@@ -351,7 +405,7 @@ const renderNodes = {
   element: elementNode(({ nodeProps, nodeModel }) => (
     <ElementNodeContainer nodeProps={nodeProps}>
       <ElementShape {...nodeProps} />
-      <ElementTitle {...nodeProps} />
+      <ElementData {...nodeProps} />
       <ElementActions
         {...nodeProps}
         extraButtons={[

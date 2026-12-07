@@ -18,7 +18,7 @@ import type {
   ProjectId,
 } from '@likec4/core/types'
 import JSON5 from 'json5'
-import z from 'zod/v4'
+import z from 'zod'
 import { ImageAliasesSchema } from './schema.image-alias'
 import { type IncludeConfig, IncludeSchema } from './schema.include'
 import { LikeC4StylesConfigSchema } from './schema.theme'
@@ -156,7 +156,7 @@ export const LikeC4ProjectJsonConfigSchema = z.object({
     .meta({
       description: [
         'Automatically derive element technology from icon name when technology is not set explicitly.',
-        'Applies to aws:, azure:, gcp:, and tech: icons. Bootstrap icons are excluded.',
+        'Applies to aws:, azure:, gcp:, and tech: icons. Generic bootstrap: and md: icons are excluded.',
         'Defaults to true.',
       ].join('\n'),
     }),

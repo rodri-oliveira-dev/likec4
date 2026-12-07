@@ -36,7 +36,7 @@ function RouteComponent() {
 
   useEffect(() => {
     if (pincode.length === 4) {
-      checkPin.execute()
+      void checkPin.execute()
     }
   }, [])
 
@@ -67,7 +67,7 @@ function RouteComponent() {
       if (initialPincode.current !== pincode) {
         setTimeout(goto, 600)
       } else {
-        goto()
+        void goto()
       }
     }
   }, [pincodeValid])
@@ -87,7 +87,7 @@ function RouteComponent() {
                 <Center mt={'md'}>
                   <IconRosetteDiscountCheck
                     className={css({
-                      color: 'grass.9',
+                      color: '[var(--mantine-color-green-text)]',
                     })}
                     size={100} />
                 </Center>
@@ -119,8 +119,8 @@ function RouteComponent() {
                     <Box
                       css={{
                         display: 'inline-block',
-                        bg: 'red.3',
-                        color: 'red.11',
+                        bg: '[var(--mantine-color-red-light)]',
+                        color: '[var(--mantine-color-red-light-color)]',
                         py: 'xs',
                         px: 'md',
                       }}>

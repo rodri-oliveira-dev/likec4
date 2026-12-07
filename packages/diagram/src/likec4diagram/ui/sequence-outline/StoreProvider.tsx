@@ -1,19 +1,4 @@
 import {
-  type Atom,
-  type ContextFromStoreConfig,
-  type SnapshotFromStore,
-  type StoreFromStoreLogicCreator,
-  createAtom,
-  createAtomConfig,
-  createReducerAtom,
-  createStoreLogic,
-  useSelector as useXstateStoreSelector,
-  useStore,
-} from '@xstate/store-react'
-import { shallowEqual } from 'fast-equals'
-import { type PropsWithChildren, createContext, use, useEffect, useState } from 'react'
-
-import {
   type StepPath,
   dynamicViewFlow,
   flowAncestors,
@@ -21,6 +6,15 @@ import {
   isDynamicViewWithFlow,
 } from '@likec4/core'
 import { extractViewTitleFromPath } from '@likec4/core/model'
+import {
+  type SnapshotFromStore,
+  type StoreFromStoreLogicCreator,
+  createStoreLogic,
+  useSelector as useXstateStoreSelector,
+  useStore,
+} from '@xstate/store-react'
+import { shallowEqual } from 'fast-equals'
+import { type PropsWithChildren, createContext, use, useEffect } from 'react'
 import { selectDiagramContext, useDiagramSelector } from '../../../hooks/safeContext'
 import { roundDpr } from '../../../utils'
 import { buildTree } from './tree'
@@ -102,12 +96,6 @@ function StoreGuard({ children, input }: PropsWithChildren<{ input: SelectFlowRe
   useEffect(() => {
     store.trigger.updateInput({ input })
   }, [input])
-
-  useEffect(() => {
-    return store.inspect((event) => {
-      console.log('event', event)
-    }).unsubscribe
-  }, [store])
 
   return (
     <Context value={store}>

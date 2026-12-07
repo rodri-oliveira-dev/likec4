@@ -5,6 +5,19 @@
 //
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
+import type {
+  DiagramNode,
+  DiagramView,
+  LayoutType,
+  NodeId,
+  StepPath,
+  ViewChange,
+  ViewId,
+} from '@likec4/core/types'
+import type { Writable } from 'type-fest'
+import type { XYStoreApi } from '../../hooks/useXYFlow'
+import type { OpenSourceParams } from '../../LikeC4Diagram.props'
+import type { Types } from '../types'
 // oxlint-disable triple-slash-reference
 // oxlint-disable no-floating-promises
 import {
@@ -17,29 +30,18 @@ import {
 } from '@likec4/core'
 import { BBox } from '@likec4/core/geometry'
 import { getViewFolderPath } from '@likec4/core/model'
-import type {
-  DiagramNode,
-  DiagramView,
-  Fqn,
-  LayoutType,
-  NodeId,
-  StepPath,
-  ViewChange,
-  ViewId,
-} from '@likec4/core/types'
-import { difference, isString } from '@likec4/core/utils'
-import { type Rect, nodeToRect } from '@xyflow/system'
+import { isString } from '@likec4/core/utils'
+import { type NodeChange, type Rect, getNodeDimensions, nodeToRect } from '@xyflow/system'
 import { produce } from 'immer'
-import { hasAtLeast, isTruthy, mapToObj, omit } from 'remeda'
-import type { Writable } from 'type-fest'
+import { hasAtLeast, mapToObj, omit } from 'remeda'
 import {
+  type ActorSystem,
   assertEvent,
 } from 'xstate'
 import { Base } from '../../base'
-import type { OpenSourceParams } from '../../LikeC4Diagram.props'
+import { type DetailsSubject, detailsSubject } from '../../overlays/element-details/subject'
 import { viewRouting } from '../../utils/view-routing'
 import { convertToXYFlow } from '../convert-to-xyflow'
-import type { Types } from '../types'
 import { createLayoutConstraints } from '../useLayoutConstraints'
 import { type AlignmentMode, getAligner, toNodeRect } from './aligners'
 import {
@@ -47,8 +49,9 @@ import {
   mergeXYNodesEdges,
   resetEdgeControlPoints,
 } from './assign'
+import { type DistributionMode, getDistributer } from './distributors'
 import { cancelFitDiagram, raiseFitDiagram, setViewport, setViewportCenter } from './machine.actions.layout'
-import { machine } from './machine.setup'
+import { type Context, type Events, type ResizeMode, machine } from './machine.setup'
 import {
   findDiagramEdge,
   findDiagramNode,
@@ -63,16 +66,57 @@ export const resetSelection = () =>
     type: 'xyflow.resetSelection',
   })
 
-export const disableCompareWithLatest = () =>
-  machine.assign(({ context }) => {
-    return {
-      toggledFeatures: {
-        ...context.toggledFeatures,
-        enableCompareWithLatest: false,
-      },
+/**
+ * Resolves the layout type requested by `emit.onLayoutTypeChange`,
+ * or toggles the current one, if the action is triggered by another event.
+ */
+const resolveNextLayoutType = (context: Context, event: Events): LayoutType => {
+  if (event.type === 'emit.onLayoutTypeChange') {
+    return event.layoutType
+  }
+  return context.view._layout === 'auto' ? 'manual' : 'auto'
+}
+
+/**
+ * Comparing layouts: before switching the layout type,
+ * remembers the viewport of the current layout (to restore it when switching back)
+ * and cancels pending editor changes when switching from manual to auto.
+ */
+export const beforeLayoutTypeChangeWhileComparing = () =>
+  machine.enqueueActions(({ context, event, enqueue }) => {
+    const currentLayoutType = context.view._layout
+    const nextLayoutType = resolveNextLayoutType(context, event)
+    if (!currentLayoutType || currentLayoutType === nextLayoutType) {
+      return
+    }
+    if (currentLayoutType === 'manual') {
+      enqueue.sendTo(typedSystem.editorActor, { type: 'cancel' })
+      enqueue.assign({
+        viewportOnManualLayout: context.viewport,
+      })
+      return
+    }
+    enqueue.assign({
+      viewportOnAutoLayout: context.viewport,
+    })
+  })
+
+/**
+ * Comparing layouts: on exit, switches back to manual layout (if auto is active)
+ * and forgets the remembered viewports.
+ */
+export const exitComparingLayouts = () =>
+  machine.enqueueActions(({ context, enqueue }) => {
+    if (context.view._layout === 'auto') {
+      enqueue.emit({
+        type: 'onLayoutTypeChange',
+        layoutType: 'manual',
+      })
+    }
+    enqueue.assign({
       viewportOnAutoLayout: null,
       viewportOnManualLayout: null,
-    }
+    })
   })
 
 export const onEdgeDoubleClick = () =>
@@ -169,6 +213,12 @@ export const updateInputs = () =>
     return exact({ ...event.inputs })
   })
 
+export const updateProjectId = () =>
+  machine.assign(({ event, context }) => {
+    assertEvent(event, 'update.view')
+    return { projectId: event.projectId ?? context.projectId }
+  })
+
 export const assignXYDataFromView = (view?: DiagramView) =>
   machine.assign(({ context, event }) => {
     let xydata
@@ -194,10 +244,12 @@ export const assignXYDataFromView = (view?: DiagramView) =>
     }
 
     const update = mergeXYNodesEdges(context, xydata)
+    const nodeIds = new Set(update.xynodes.map(n => n.id))
+    const selectedNodeIds = new Set(update.xynodes.filter(n => n.selected).map(n => n.id))
+    const nodeSelectionOrder = context.nodeSelectionOrder.filter(id => selectedNodeIds.has(id))
 
     let { lastClickedNode, focusedNode, activeWalkthrough } = context
     if (lastClickedNode || focusedNode || activeWalkthrough) {
-      const nodeIds = new Set(update.xynodes.map(n => n.id))
       if (lastClickedNode && !nodeIds.has(lastClickedNode.id)) {
         lastClickedNode = null
       }
@@ -211,13 +263,14 @@ export const assignXYDataFromView = (view?: DiagramView) =>
       }
       return {
         ...update,
+        nodeSelectionOrder,
         lastClickedNode,
         focusedNode,
         activeWalkthrough,
       }
     }
 
-    return update
+    return { ...update, nodeSelectionOrder }
   })
 
 export const focusOnNodesAndEdges = () =>
@@ -340,6 +393,7 @@ export const emitNavigateTo = (params?: { viewId: ViewId }) =>
   machine.emit(({ context }) => ({
     type: 'navigateTo',
     viewId: params?.viewId ?? nonNullable(context.lastOnNavigate, 'Invalid state, lastOnNavigate is null').toView,
+    projectId: context.projectId,
   }))
 
 export const emitEdgeClick = () =>
@@ -382,46 +436,119 @@ export const emitOnLayoutTypeChange = () =>
       return
     }
     const currentLayoutType = context.view._layout
-    // toggle
-    let nextLayoutType: LayoutType = currentLayoutType === 'auto' ? 'manual' : 'auto'
-
-    if (event.type === 'emit.onLayoutTypeChange') {
-      nextLayoutType = event.layoutType
-    }
+    const nextLayoutType = resolveNextLayoutType(context, event)
 
     if (currentLayoutType === nextLayoutType) {
       console.warn('Ignoring layout type change event, layout type is already', currentLayoutType)
       return
     }
 
-    if (context.toggledFeatures.enableCompareWithLatest === true) {
-      // Check if we are switching from manual to auto layout while a sync is pending
-      if (currentLayoutType === 'manual' && nextLayoutType === 'auto') {
-        enqueue.sendTo(
-          typedSystem.editorActor,
-          {
-            type: 'cancel',
-          },
-        )
-      }
-
-      const currentViewport = context.viewport
-      if (currentLayoutType === 'auto') {
-        enqueue.assign({
-          viewportOnAutoLayout: currentViewport,
-        })
-      }
-      if (currentLayoutType === 'manual') {
-        enqueue.assign({
-          viewportOnManualLayout: currentViewport,
-        })
-      }
-    }
-
     enqueue.emit({
       type: 'onLayoutTypeChange',
       layoutType: nextLayoutType,
     })
+  })
+
+/**
+ * Returns selected nodes, excluding those that are descendants of other selected nodes.
+ * Selected compound nodes are moved as a whole, keeping children positions relative to them.
+ */
+export function selectedNodesWithoutDescendants(xystore: XYStoreApi): string[] {
+  const { nodeLookup } = xystore.getState()
+  const selected = new Set(nodeLookup.values().filter(n => n.selected).map(n => n.id))
+  const hasSelectedAncestor = (id: string): boolean => {
+    let parentId = nodeLookup.get(id)?.parentId
+    while (parentId) {
+      if (selected.has(parentId)) {
+        return true
+      }
+      parentId = nodeLookup.get(parentId)?.parentId
+    }
+    return false
+  }
+  return [...selected].filter(id => !hasSelectedAncestor(id))
+}
+
+/**
+ * Updates the order in which nodes were selected, based on xyflow select and remove changes
+ */
+export function updateNodeSelectionOrder(
+  order: ReadonlyArray<string>,
+  changes: ReadonlyArray<NodeChange>,
+): ReadonlyArray<string> {
+  let next = order
+  for (const change of changes) {
+    if (change.type === 'remove') {
+      next = next.filter(id => id !== change.id)
+      continue
+    }
+    if (change.type !== 'select') {
+      continue
+    }
+    const isInOrder = next.includes(change.id)
+    if (change.selected && !isInOrder) {
+      next = [...next, change.id]
+    }
+    if (!change.selected && isInOrder) {
+      next = next.filter(id => id !== change.id)
+    }
+  }
+  return next
+}
+
+/**
+ * Sorts node ids by selection order, nodes with unknown order go last
+ */
+export function sortBySelectionOrder(ids: ReadonlyArray<string>, order: ReadonlyArray<string>): string[] {
+  const indexOf = (id: string) => {
+    const index = order.indexOf(id)
+    return index === -1 ? Infinity : index
+  }
+  return [...ids].sort((a, b) => indexOf(a) - indexOf(b))
+}
+
+export const selectNodesAndEdges = () =>
+  machine.assign(({ context, event }) => {
+    assertEvent(event, 'xyflow.select')
+    const selectedNodes = new Set(event.nodes ?? [])
+    const selectedEdges = new Set(event.edges ?? [])
+    return {
+      xynodes: context.xynodes.map(node => {
+        const selected = selectedNodes.has(node.data.id)
+        return selected === (node.selected ?? false) ? node : { ...node, selected }
+      }),
+      xyedges: context.xyedges.map(edge => {
+        const selected = selectedEdges.has(edge.data.id)
+        return selected === (edge.selected ?? false) ? edge : { ...edge, selected }
+      }),
+      nodeSelectionOrder: (event.nodes ?? []).filter(id => context.xynodes.some(node => node.data.id === id)),
+    }
+  })
+
+export const layoutResize = (params?: { mode: ResizeMode }) =>
+  machine.createAction(({ context, event }) => {
+    let mode
+    if (params) {
+      mode = params.mode
+    } else {
+      assertEvent(event, 'layout.resize')
+      mode = event.mode
+    }
+    const xystore = nonNullable(context.xystore, 'xystore is not initialized')
+    const { nodeLookup } = xystore.getState()
+    const nodesToResize = sortBySelectionOrder(selectedNodesWithoutDescendants(xystore), context.nodeSelectionOrder)
+
+    if (!hasAtLeast(nodesToResize, 2)) {
+      console.warn('At least 2 nodes must be selected to resize')
+      return
+    }
+    const [referenceId, ...others] = nodesToResize
+    const reference = getNodeDimensions(nonNullable(nodeLookup.get(referenceId), `Node ${referenceId} not found`))
+    const constraints = createLayoutConstraints(xystore, nodesToResize, viewRouting(context.view))
+    for (const id of others) {
+      constraints.resize(id, mode === 'Width' ? { width: reference.width } : { height: reference.height })
+    }
+    constraints.updateXYFlow()
   })
 
 export const layoutAlign = (params?: { mode: AlignmentMode }) =>
@@ -434,10 +561,8 @@ export const layoutAlign = (params?: { mode: AlignmentMode }) =>
       mode = event.mode
     }
     const xystore = nonNullable(context.xystore, 'xystore is not initialized')
-    const { nodeLookup, parentLookup } = xystore.getState()
-
-    const selectedNodes = new Set(nodeLookup.values().filter(n => n.selected).map(n => n.id))
-    const nodesToAlign = [...difference(selectedNodes, new Set(parentLookup.keys()))]
+    const { nodeLookup } = xystore.getState()
+    const nodesToAlign = selectedNodesWithoutDescendants(xystore)
 
     if (!hasAtLeast(nodesToAlign, 2)) {
       console.warn('At least 2 nodes must be selected to align')
@@ -456,6 +581,41 @@ export const layoutAlign = (params?: { mode: AlignmentMode }) =>
       rect.positionAbsolute = {
         ...rect.positionAbsolute,
         ...aligner.applyPosition(toNodeRect(node)),
+      }
+    }
+    constraints.updateXYFlow()
+  })
+
+export const layoutDistribute = (params?: { mode: DistributionMode }) =>
+  machine.createAction(({ context, event }) => {
+    let mode
+    if (params) {
+      mode = params.mode
+    } else {
+      assertEvent(event, 'layout.distribute')
+      mode = event.mode
+    }
+    const xystore = nonNullable(context.xystore, 'xystore is not initialized')
+    const { nodeLookup } = xystore.getState()
+    const nodesToDistribute = selectedNodesWithoutDescendants(xystore)
+
+    if (!hasAtLeast(nodesToDistribute, 3)) {
+      console.warn('At least 3 nodes must be selected to distribute')
+      return
+    }
+    const constraints = createLayoutConstraints(xystore, nodesToDistribute, viewRouting(context.view))
+    const distributor = getDistributer(mode)
+
+    const nodes = nodesToDistribute.map(id => ({
+      node: nonNullable(nodeLookup.get(id)),
+      rect: nonNullable(constraints.rects.get(id)),
+    }))
+    distributor.computeLayout(nodes.map(({ node }) => toNodeRect(node)))
+
+    for (const { rect, node } of nodes) {
+      rect.positionAbsolute = {
+        ...rect.positionAbsolute,
+        ...distributor.applyPosition(toNodeRect(node)),
       }
     }
     constraints.updateXYFlow()
@@ -670,35 +830,40 @@ export const cancelEditing = () =>
     },
   )
 
-const hasModelFqn = <D extends Types.Node>(node: D): node is D & { data: { modelFqn: Fqn } } =>
-  'modelFqn' in node.data && isTruthy(node.data.modelFqn)
-
-export const openElementDetails = (params?: { fqn: Fqn; fromNode?: NodeId | undefined }) =>
+export const openNodeDetails = () =>
   machine.enqueueActions(({ context, event, enqueue }) => {
     let initiatedFrom = null as null | {
       node: NodeId
       clientRect: Rect
     }
-    let fromNodeId: NodeId | undefined, subject: Fqn
+    let fromNodeId: NodeId | undefined, subject: DetailsSubject
     switch (true) {
-      // Use from params if available
-      case !!params: {
-        subject = params.fqn
-        fromNodeId = params.fromNode ?? context.view.nodes.find(n => n.modelRef === params.fqn)?.id
-        break
-      }
       case event.type === 'xyflow.nodeClick': {
-        if (!hasModelFqn(event.node)) {
-          console.warn('No modelFqn in clicked node data')
+        const clickedSubject = detailsSubject(event.node.data)
+        if (!clickedSubject) {
+          console.warn('No model or deployment reference in clicked node data')
           return
         }
-        subject = event.node.data.modelFqn
+        subject = clickedSubject
         fromNodeId = event.node.data.id
         break
       }
-      case event.type === 'open.elementDetails': {
-        subject = event.fqn
-        fromNodeId = event.fromNode
+      case event.type === 'open.nodeDetails': {
+        if (isString(event.target)) {
+          const node = context.xynodes.find(n => n.id === event.target)
+          const nodeSubject = node ? detailsSubject(node.data) : null
+          if (!nodeSubject) {
+            console.warn('No model or deployment reference for node', event.target)
+            return
+          }
+          subject = nodeSubject
+          fromNodeId = event.fromNode ?? event.target
+        } else {
+          subject = event.target
+          fromNodeId = event.fromNode ?? (subject.type === 'deployment'
+            ? context.view.nodes.find(n => n.deploymentRef === subject.deployment)?.id
+            : undefined)
+        }
         break
       }
       default: {
@@ -708,11 +873,12 @@ export const openElementDetails = (params?: { fqn: Fqn; fromNode?: NodeId | unde
         }
         fromNodeId = context.lastClickedNode.id
         const node = context.xynodes.find(n => n.id === fromNodeId)
-        if (!node || !hasModelFqn(node)) {
-          console.warn('No modelFqn in last clicked node')
+        const clickedSubject = node ? detailsSubject(node.data) : null
+        if (!clickedSubject) {
+          console.warn('No model or deployment reference in last clicked node')
           return
         }
-        subject = node.data.modelFqn
+        subject = clickedSubject
         break
       }
     }
@@ -746,7 +912,11 @@ export const openElementDetails = (params?: { fqn: Fqn; fromNode?: NodeId | unde
 
 export const openOverlay = () =>
   machine.enqueueActions(({ context, event, enqueue, check }) => {
-    assertEvent(event, ['open.relationshipsBrowser', 'open.relationshipDetails', 'open.elementDetails'])
+    assertEvent(event, [
+      'open.relationshipsBrowser',
+      'open.relationshipDetails',
+      'open.nodeDetails',
+    ])
 
     if (!check('enabled: Overlays')) {
       console.warn('Overlays feature is disabled')
@@ -754,9 +924,9 @@ export const openOverlay = () =>
     }
 
     switch (event.type) {
-      case 'open.elementDetails': {
+      case 'open.nodeDetails': {
         check('enabled: ElementDetails')
-          ? enqueue(openElementDetails())
+          ? enqueue(openNodeDetails())
           : console.warn('ElementDetails feature is disabled')
         break
       }
@@ -1053,9 +1223,24 @@ export const handleNavigate = () =>
     }
   })
 
-export const updateView = () =>
+/**
+ * Returns true if the editor has local layout edits (in progress or not yet synced),
+ * so external view updates are stale and would revert them.
+ */
+export function hasUnsyncedLocalEdits(system: ActorSystem<any>): boolean {
+  const editorContext = typedSystem(system).editorActorRef?.getSnapshot().context
+  return !!editorContext && (editorContext.editing !== null || editorContext.unsynced)
+}
+
+/**
+ * Updates the current view in place.
+ *
+ * @param params.restoreLayoutViewport - when layout type changes (comparing layouts),
+ * restore the viewport remembered for the next layout type, or recenter
+ */
+export const updateView = (params?: { restoreLayoutViewport?: boolean }) =>
   machine.enqueueActions(
-    ({ enqueue, event, context }) => {
+    ({ enqueue, event, context, system }) => {
       if (event.type !== 'update.view') {
         console.warn(`Ignoring unexpected event type: ${event.type} in action 'update.view'`)
         return
@@ -1068,6 +1253,15 @@ export const updateView = () =>
         return
       }
 
+      // Ignore stale external updates, editor will sync local edits and receive the up-to-date view
+      if (event.source !== 'editor' && hasUnsyncedLocalEdits(system)) {
+        if (import.meta.env.DEV) {
+          console.log('updateView: ignoring external update, local edits are not synced yet')
+        }
+        enqueue(sendSynced())
+        return
+      }
+
       enqueue(assignXYDataFromView())
 
       if (event.source === 'editor') {
@@ -1076,7 +1270,8 @@ export const updateView = () =>
 
       enqueue(sendSynced())
 
-      if (context.toggledFeatures.enableCompareWithLatest === true && context.view._layout !== nextView._layout) {
+      const restoreLayoutViewport = params?.restoreLayoutViewport === true
+      if (restoreLayoutViewport && context.view._layout !== nextView._layout) {
         if (nextView._layout === 'auto' && context.viewportOnAutoLayout) {
           enqueue(
             setViewport({
@@ -1102,7 +1297,7 @@ export const updateView = () =>
 
       // Check if comparing layouts is enabled and layout changed
       recenter = recenter || (
-        context.toggledFeatures.enableCompareWithLatest === true &&
+        restoreLayoutViewport &&
         !!nextView._layout &&
         context.view._layout !== nextView._layout
       )

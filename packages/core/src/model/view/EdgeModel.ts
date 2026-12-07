@@ -1,3 +1,8 @@
+import type { DeploymentRelationModel } from '../DeploymentElementModel'
+import type { RelationshipModel } from '../RelationModel'
+import type { $View, WithTags } from '../types'
+import type { LikeC4ViewModel } from './LikeC4ViewModel'
+import type { NodeModel } from './NodeModel'
 import {
   type Any,
   type aux,
@@ -9,13 +14,8 @@ import {
   type RichTextOrEmpty,
   type scalar,
   isStepPath,
-  RichText,
 } from '../../types'
-import type { DeploymentRelationModel } from '../DeploymentElementModel'
-import type { RelationshipModel } from '../RelationModel'
-import type { $View, WithTags } from '../types'
-import type { LikeC4ViewModel } from './LikeC4ViewModel'
-import type { NodeModel } from './NodeModel'
+import { memoizeDescription } from '../utils/richtext'
 
 export type EdgesIterator<A extends Any, V extends ProcessedView<A> = $View<A>> = IteratorLike<EdgeModel<A, V>>
 
@@ -37,6 +37,10 @@ export class EdgeModel<A extends Any = Any, V extends ProcessedView<A> = $View<A
     this.$edge = $edge
   }
 
+  get $model(): typeof this.$viewModel.$model {
+    return this.$viewModel.$model
+  }
+
   get id(): scalar.EdgeId {
     return this.$edge.id
   }
@@ -50,7 +54,7 @@ export class EdgeModel<A extends Any = Any, V extends ProcessedView<A> = $View<A
   }
 
   get description(): RichTextOrEmpty {
-    return RichText.memoize(this, 'description', this.$edge.description)
+    return memoizeDescription(this, this.$edge.description)
   }
 
   get technology(): string | null {

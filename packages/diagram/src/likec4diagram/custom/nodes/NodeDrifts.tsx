@@ -1,15 +1,15 @@
-import { Box } from '@likec4/styles/jsx'
 import type { Types } from '../../types'
+import { Box } from '@likec4/styles/jsx'
+import { useIsComparingLayouts } from '../../../context/ComparingLayoutsContext'
 
 export type NodeDriftsProps = {
   nodeProps: Types.NodeProps
 }
 
-export function NodeDrifts({
-  nodeProps: { data },
-}: NodeDriftsProps) {
+export function NodeDrifts({ nodeProps: { data } }: NodeDriftsProps) {
+  const isComparing = useIsComparingLayouts()
   const drifts = data.drifts
-  if (!drifts || drifts.length === 0) {
+  if (!isComparing || !drifts || drifts.length === 0) {
     return null
   }
   return (
@@ -25,7 +25,6 @@ export function NodeDrifts({
           outlineOffset: '1.5',
         },
       }}
-    >
-    </Box>
+    ></Box>
   )
 }

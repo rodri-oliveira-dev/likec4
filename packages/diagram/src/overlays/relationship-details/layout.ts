@@ -1,11 +1,4 @@
-// SPDX-License-Identifier: MIT
-//
-// Copyright (c) 2023-2026 Denis Davydkov
-// Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-//
-import {
-  treeFromElements,
-} from '@likec4/core/compute-view'
+import type { ElementModel, LikeC4ViewModel, RelationshipModel } from '@likec4/core/model'
 import type {
   AnyAux,
   DiagramEdge,
@@ -20,10 +13,19 @@ import type {
   Point,
   RelationId,
 } from '@likec4/core/types'
-import { exact, preferSummary } from '@likec4/core/types'
-
+import type { Except } from 'type-fest'
+import type { RelationshipDetailsTypes } from './_types'
+import type { RelationshipDetailsViewData } from './compute'
 import dagre, { type EdgeConfig, type GraphLabel } from '@dagrejs/dagre'
-import type { ElementModel, LikeC4ViewModel, RelationshipModel } from '@likec4/core/model'
+// SPDX-License-Identifier: MIT
+//
+// Copyright (c) 2023-2026 Denis Davydkov
+// Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+//
+import {
+  treeFromElements,
+} from '@likec4/core/compute-view'
+import { exact, preferSummary } from '@likec4/core/types'
 import {
   DefaultMap,
   ifind,
@@ -32,6 +34,7 @@ import {
 import {
   filter,
   find,
+  isNumber,
   map,
   mapToObj,
   omit,
@@ -41,9 +44,7 @@ import {
   sortBy,
   tap,
 } from 'remeda'
-import type { Except } from 'type-fest'
-import type { RelationshipDetailsTypes } from './_types'
-import type { RelationshipDetailsViewData } from './compute'
+import { type MeasuredEdgeLabel, measureEdgeLabel } from '../../utils/measure-edge-label'
 
 /**
  * All constants related to the layout
@@ -57,6 +58,7 @@ const Sizes = {
   edgeLabel: {
     width: 220,
     height: 55,
+    labelpos: 'c',
     // minlen: 1,
   } satisfies EdgeConfig,
 
@@ -212,9 +214,17 @@ export namespace LayoutResult {
   }
 }
 
+export type LayoutRelationshipDetailsOptions = {
+  /**
+   * Whether edge labels have navigate button
+   */
+  withNavigateButtons?: boolean
+}
+
 export function layoutRelationshipDetails(
   data: RelationshipDetailsViewData,
   scope: LikeC4ViewModel<AnyAux> | null,
+  { withNavigateButtons = false }: LayoutRelationshipDetailsOptions = {},
 ): LayoutResult {
   const g = createGraph()
 
@@ -228,6 +238,7 @@ export function layoutRelationshipDetails(
     sourceHandle: string
     targetHandle: string
     relationship: RelationshipModel
+    label: MeasuredEdgeLabel
   }> = Array.from(data.relationships).map(r => {
     const source = sources.byId(r.source.id).graph
     const target = targets.byId(r.target.id).graph
@@ -236,11 +247,20 @@ export function layoutRelationshipDetails(
     g.node(source.id).outPorts.push(target.id)
     g.node(target.id).inPorts.push(source.id)
 
+    // Reserve the size of the rendered label, dagre places it between the ranks
+    const label = measureEdgeLabel({
+      label: r.title ?? 'untitled',
+      technology: r.technology,
+      withActionButton: withNavigateButtons && !!r.navigateTo,
+    })
     g.setEdge(source.portId, target.portId, {
       ...Sizes.edgeLabel,
+      width: label.width,
+      height: label.height,
     }, name)
     return {
       name,
+      label,
       source: source.id,
       sourceHandle: source.id + '_out' + (g.node(source.id).outPorts.length - 1),
       target: target.id,
@@ -267,10 +287,14 @@ export function layoutRelationshipDetails(
 
   const edgeCount = g.edgeCount()
   if (edgeCount > 5) {
+    // More space between columns for many edges
+    const minWidth = edgeCount > 10 ? 800 : 400
     for (const edge of g.edges()) {
+      const config = g.edge(edge)
+      const width: unknown = config['width']
       g.setEdge(edge, {
-        ...Sizes.edgeLabel,
-        width: edgeCount > 10 ? 800 : 400,
+        ...config,
+        width: Math.max(isNumber(width) ? width : 0, minWidth),
       })
     }
   }
@@ -425,8 +449,14 @@ export function layoutRelationshipDetails(
       if (!ename) {
         return acc
       }
-      const { name, source, target, relationship, sourceHandle, targetHandle } = find(edges, e => e.name === ename)!
-      const label = relationship.title ?? 'untitled'
+      const { name, source, target, relationship, sourceHandle, targetHandle, label } = find(
+        edges,
+        e => e.name === ename,
+      )!
+      // dagre sets the center of the label
+      const labelX: unknown = edge['x']
+      const labelY: unknown = edge['y']
+      invariant(isNumber(labelX) && isNumber(labelY), `dagre should place the label of ${name}`)
       const navigateTo = relationship.navigateTo?.id ?? null
       const description = preferSummary(relationship.$relationship) ?? null
       const technology = relationship.technology ?? null
@@ -436,7 +466,13 @@ export function layoutRelationshipDetails(
         sourceHandle,
         target: target as NodeId,
         targetHandle,
-        label,
+        label: label.label,
+        labelBBox: {
+          x: Math.round(labelX - label.width / 2),
+          y: Math.round(labelY - label.height / 2),
+          width: label.width,
+          height: label.height,
+        },
         color: relationship.color,
         description,
         ...(navigateTo && { navigateTo }),

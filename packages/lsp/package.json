@@ -1,6 +1,6 @@
 {
   "name": "@likec4/lsp",
-  "version": "1.60.0",
+  "version": "1.61.1",
   "description": "Standalone LikeC4 Language Server for editor integrations",
   "keywords": [
     "likec4",
@@ -44,9 +44,9 @@
     "clean": "likec4ops clean"
   },
   "dependencies": {
-    "bundle-require": "catalog:externals",
-    "esbuild": "catalog:esbuild",
+    "chokidar": "catalog:externals",
     "fdir": "catalog:externals",
+    "jiti": "catalog:externals",
     "picomatch": "catalog:externals",
     "std-env": "catalog:externals"
   },
@@ -64,7 +64,7 @@
     "vscode-languageserver": "catalog:vscode"
   },
   "engines": {
-    "node": ">=22.22.3"
+    "node": ">=22.23.3"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org",

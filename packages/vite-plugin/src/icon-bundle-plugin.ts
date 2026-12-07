@@ -1,12 +1,12 @@
-import { DefaultMap } from '@likec4/core'
+import type { Plugin } from 'vite'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { cwd } from 'node:process'
+import { DefaultMap } from '@likec4/core/utils'
 import { hasAtLeast } from 'remeda'
 import { joinURL } from 'ufo'
-import type { Plugin } from 'vite'
 import { logger as mainLogger } from './logger'
 import { k } from './virtuals/_shared'
 
@@ -82,7 +82,7 @@ export function iconBundlePlugin(options: {
 
   const iconsCache = new DefaultMap(async (key: `${string}:${string}`) => {
     try {
-      let [group, icon] = key.split(':') as ['aws' | 'azure' | 'gcp' | 'tech', string]
+      let [group, icon] = key.split(':') as ['aws' | 'azure' | 'gcp' | 'md' | 'tech' | 'bootstrap', string]
       if (icon.endsWith('.jsx') || icon.endsWith('.js')) {
         icon = icon.slice(0, icon.lastIndexOf('.'))
       }

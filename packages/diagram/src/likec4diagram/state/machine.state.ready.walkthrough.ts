@@ -1,3 +1,4 @@
+import type { Types } from '../types'
 import {
   invariant,
   nonNullable,
@@ -7,7 +8,6 @@ import {
   type Predicate,
   dynamicViewFlow,
   flowAncestors,
-  flowGuards,
   flowHelpers,
   isDynamicView,
   isDynamicViewWithFlow,
@@ -19,7 +19,6 @@ import { assertEvent, enqueueActions } from 'xstate'
 import { assign, raise } from 'xstate/actions'
 import { Base } from '../../base'
 import { roundDpr } from '../../utils'
-import type { Types } from '../types'
 import {
   assignLastClickedNode,
   assignViewportBefore,

@@ -8,8 +8,8 @@
 // @ts-nocheck
 
 import 'zx/globals'
-import { LikeC4 } from 'likec4'
 import assert from 'node:assert'
+import { LikeC4 } from 'likec4'
 
 $.stdio = 'inherit'
 $.verbose = true
@@ -27,7 +27,7 @@ const likec4 = await LikeC4.fromWorkspace('src', {
   throwIfInvalid: true,
 })
 
-assert.deepEqual(likec4.projects().sort(), ['e2e', 'export-config', 'export-disabled', 'issue-2282'])
+assert.deepEqual(likec4.projects().sort(), ['e2e', 'export-config', 'export-disabled', 'issue-2282', 'model-diffs'])
 
 // Check e2e workspace
 const computedModel = likec4.syncComputedModel('e2e')

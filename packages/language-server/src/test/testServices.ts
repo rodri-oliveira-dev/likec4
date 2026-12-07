@@ -1,13 +1,16 @@
 import type { LikeC4ProjectJsonConfig } from '@likec4/config'
 import type { ComputedLikeC4ModelData, ProjectId } from '@likec4/core'
-import { type LangiumDocument, DocumentState, TextDocument, UriUtils } from 'langium'
+import type { LikeC4Model } from '@likec4/core/model'
+import type { LiteralUnion } from 'type-fest'
+import type { LikeC4LangiumDocument } from '../ast'
 import * as assert from 'node:assert'
+import { configureLogger, getNoopSink } from '@likec4/log'
+import { type LangiumDocument, DocumentState, TextDocument, UriUtils } from 'langium'
 import { entries, flatMap, join, once, pipe } from 'remeda'
 import stripIndent from 'strip-indent'
-import type { LiteralUnion } from 'type-fest'
 import { DiagnosticSeverity } from 'vscode-languageserver-types'
 import { URI, Utils } from 'vscode-uri'
-import type { LikeC4LangiumDocument } from '../ast'
+import { isNotLikeC4Builtin } from '../likec4lib'
 import { type LanguageServicesContext, createLanguageServices } from '../module'
 
 const messageText = (message: string | { value: string }): string =>
@@ -18,6 +21,11 @@ export function createTestServices(options?: {
   projectConfig?: Partial<LikeC4ProjectJsonConfig>
   context?: Partial<LanguageServicesContext>
 }) {
+  configureLogger({
+    sinks: {
+      console: getNoopSink(),
+    },
+  })
   const workspace = options?.workspace ?? 'file:///test/workspace'
   const projectConfig = options?.projectConfig
 
@@ -44,7 +52,7 @@ export function createTestServices(options?: {
       rootUri: workspaceFolder.uri,
       workspaceFolders: [workspaceFolder],
     })
-    await services.shared.workspace.WorkspaceManager.initializeWorkspace([workspaceFolder])
+    await services.shared.workspace.WorkspaceManager.initialized([workspaceFolder])
 
     // Register project with config if provided...
     if (projectConfig) {
@@ -82,6 +90,21 @@ export function createTestServices(options?: {
   const removeDocument = async (doc: LangiumDocument | URI) => {
     const uri = doc instanceof URI ? doc : doc.uri
     await documentBuilder.update([], [uri])
+  }
+
+  /**
+   * Emulates user edit: same document, new text version
+   */
+  const edit = async (doc: LangiumDocument, input: string) => {
+    const textDocuments = services.shared.workspace.TextDocuments
+    assert.ok(textDocuments, 'TextDocuments service is not available')
+    textDocuments.set(TextDocument.create(
+      doc.uri.toString(),
+      doc.textDocument.languageId,
+      doc.textDocument.version + 1,
+      stripIndent(input),
+    ))
+    await documentBuilder.update([doc.uri], [])
   }
 
   const parse = async (input: string, uri?: string) => {
@@ -161,12 +184,13 @@ export function createTestServices(options?: {
     if (langiumDocuments.all.some(doc => doc.state < DocumentState.Validated)) {
       await validateAll()
     }
+    await documentBuilder.waitUntil(DocumentState.Validated)
     const likec4model = await modelBuilder.computeModel()
     if (!likec4model) throw new Error('No model found')
     return likec4model.$data
   }
 
-  const buildLikeC4Model = async () => {
+  const buildLikeC4Model = async (): Promise<LikeC4Model.Computed> => {
     if (langiumDocuments.all.some(doc => doc.state < DocumentState.Validated)) {
       await validateAll()
     }
@@ -179,8 +203,10 @@ export function createTestServices(options?: {
    * This will clear all documents
    */
   const resetState = async () => {
-    const docs = langiumDocuments.resetProjectIds()
+    documentIndex = 1
+    const docs = langiumDocuments.all.filter(doc => isNotLikeC4Builtin(doc)).map(doc => doc.uri).toArray()
     await documentBuilder.update([], docs)
+    services.shared.workspace.WorkspaceManager.forceCleanCaches()
   }
 
   return {
@@ -188,6 +214,7 @@ export function createTestServices(options?: {
     services,
     addDocument,
     removeDocument,
+    edit,
     parse,
     validate,
     validateAll,
@@ -225,6 +252,7 @@ export function createTestServices(options?: {
  */
 export async function createMultiProjectTestServices<const Projects extends Record<string, Record<string, string>>>(
   data: Projects,
+  context?: Partial<LanguageServicesContext>,
 ) {
   const workspace = 'file:///test/workspace'
   const {
@@ -233,7 +261,7 @@ export async function createMultiProjectTestServices<const Projects extends Reco
     addDocument,
     validateAll,
     resetState,
-  } = createTestServices({ workspace })
+  } = createTestServices({ workspace, ...(context && { context }) })
 
   await initialize()
 

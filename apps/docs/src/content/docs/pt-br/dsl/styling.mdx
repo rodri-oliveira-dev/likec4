@@ -3,7 +3,7 @@ title: Estilização
 description: Como personalizar os estilos dos seus diagramas para combinar com sua marca e diretrizes.
 sidebar: 
   label: Estilização
-  order: 7
+  order: 6
 ---
 
 import { Aside, LinkCard } from '@astrojs/starlight/components';
@@ -16,7 +16,7 @@ O LikeC4 oferece recursos avançados de personalização. Você pode alterar cor
 Há várias formas de estilizar elementos:
 - Estilizar todos os elementos de um tipo em `specification`
 - Estilizar um elemento específico em `model` ou `deployment`
-- Sobrescrever estilos em uma `view` (veja mais na [próxima seção](/pt-br/dsl/views/predicates/#predicados-de-estilo))
+- Sobrescrever estilos em uma `view` (veja mais em [Estilos nas visões](/pt-br/dsl/views/styles/))
 
 ### Elementos de um tipo
 
@@ -68,7 +68,7 @@ model {
 
 ### Por visão
 
-A [próxima seção](/pt-br/dsl/views/predicates/#predicados-de-estilo) explica como personalizar elementos em cada visão.
+[Estilos nas visões](/pt-br/dsl/views/styles/) explica como personalizar elementos em cada visão.
 
 ## Propriedades de estilo
 
@@ -136,6 +136,28 @@ specification {
 ```
 <LikeC4ThemeView viewId="sizes1_example" interactive={false}/>
 <LikeC4ThemeView viewId="sizes2_example" interactive={false}/>
+
+### Dimensionamento
+
+Por padrão, `size` define o tamanho **mínimo** de um elemento: títulos e descrições longos podem aumentar suas dimensões. Use `sizing fixed` para renderizar elementos do mesmo `size` com largura e altura iguais:
+
+```likec4 "sizing fixed" copy
+specification {
+  element element {
+    style {
+      size small
+      sizing fixed
+    }
+  }
+}
+```
+
+No dimensionamento fixo, a fonte do título e o ícone diminuem para caber no elemento, e descrições longas são truncadas. As propriedades `padding` e `textSize` deixam de alterar as dimensões do elemento.
+
+Valores disponíveis: `auto` (padrão) e `fixed`.
+
+<LikeC4ThemeView viewId="sizing_auto_example" interactive={false}/>
+<LikeC4ThemeView viewId="sizing_fixed_example" interactive={false}/>
 
 ### Opacidade
 
@@ -257,11 +279,12 @@ Experimente mudar o tema para ver o comportamento em ação.
 
 ### Ícones incluídos
 
-O LikeC4 inclui mais de 5.000 ícones destes pacotes:
+O LikeC4 inclui mais de 13.000 ícones destes pacotes:
 - `aws:` de <a href="https://aws-icons.com" target='_blank'>aws-icons.com</a>
 - `azure:` de <a href="https://learn.microsoft.com/en-us/azure/architecture/icons/" target='_blank'>microsoft.com</a>
 - `bootstrap:` de <a href="https://icons.getbootstrap.com/" target='_blank'>Bootstrap Icons</a> (mais de 2.000 ícones)
 - `gcp:` de <a href="https://gcpicons.com" target='_blank'>gcpicons.com</a>
+- `md:` do <a href="https://fonts.google.com/icons?icon.set=Material+Symbols" target='_blank'>Material Symbols</a> (estilo outlined)
 - `tech:` de <a href="https://techicons.dev" target='_blank'>techicons.dev</a> e <a href="https://svglogos.dev/" target='_blank'>svglogos.dev</a>
 
 Exemplo:
@@ -280,6 +303,9 @@ model {
   ui = component 'User Interface' {
     icon bootstrap:house
   }
+  home = component 'Home' {
+    icon md:home
+  }
 }
 ```
 
@@ -290,7 +316,7 @@ model {
 <br/>
 
 :::note[Tecnologia derivada automaticamente]
-Ícones incluídos (exceto `bootstrap:`) definem automaticamente a `technology` do elemento quando ela ainda não foi informada.
+Ícones incluídos (exceto `bootstrap:` e `md:`) definem automaticamente a `technology` do elemento quando ela ainda não foi informada.
 Por exemplo, `icon tech:docker` define a tecnologia como **"Docker"**. Veja [Tecnologia](/pt-br/dsl/model#tecnologia) para mais detalhes.
 :::
 
@@ -301,14 +327,14 @@ Use o preenchimento automático de código do VS Code para explorar os ícones d
 ### Cor do ícone
 
 Use `iconColor` para sobrescrever a cor do ícone independentemente do preenchimento do elemento.  
-Aplica-se aos ícones `bootstrap:*` incluídos.
+Aplica-se aos ícones `bootstrap:*` e `md:*` incluídos.
 
 ```likec4 copy
 model {
   api = service 'API' {
     style {
       icon tech:nodejs    // ⛔️ Not applied
-      icon bootstrap:gear // ✅ Applies to `bootstrap:*` icons.
+      icon md:home // ✅ Applies to `md:*` icons.
       iconColor indigo
     }
   }
@@ -355,7 +381,7 @@ Valores aceitos: `left` (padrão), `right`, `top`, `bottom`.
 
 ### Ícones com aliases
 
-Com o prefixo `@`, você pode usar pastas com aliases (saiba mais em [configuração](/pt-br/dsl/config/#aliases-de-imagens)):
+Com o prefixo `@`, você pode usar pastas com aliases (saiba mais em [configuração](/pt-br/config/#aliases-de-imagens)):
 
 ```likec4 copy
 model {
@@ -500,5 +526,5 @@ A configuração do projeto explica como sobrescrever os estilos padrão.
 <LinkCard
   title="Configuração do projeto"
   description="Saiba como personalizar estilos no seu projeto"
-  href="/pt-br/dsl/config/#personalização-de-estilos"
+  href="/pt-br/config/#personalização-de-estilos"
 />

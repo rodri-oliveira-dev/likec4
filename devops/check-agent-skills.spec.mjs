@@ -14,6 +14,7 @@ const expectedClaudeSkillLinks = new Map([
   ['.claude/skills/add-new-element-shape', '../../.agents/skills/add-new-element-shape'],
   ['.claude/skills/changeset-generator', '../../.agents/skills/changeset-generator'],
   ['.claude/skills/likec4-cli-codegen-regression', '../../.agents/skills/likec4-cli-codegen-regression'],
+  ['.claude/skills/code-to-likec4', '../../skills/code-to-likec4'],
   ['.claude/skills/likec4-dsl', '../../skills/likec4-dsl'],
   ['.claude/skills/likec4-gh-pr-triage', '../../.agents/skills/likec4-gh-pr-triage'],
   ['.claude/skills/likec4-issue-repro', '../../.agents/skills/likec4-issue-repro'],
@@ -125,12 +126,27 @@ function expectFail(root, message) {
   assert.match(result.stderr, message)
 }
 
-describe('check-agent-skills', () => {
-  it('accepts canonical Claude skill symlink adapters', () => {
+void describe('check-agent-skills', () => {
+  void it('accepts canonical Claude skill symlink adapters', () => {
     expectPass(createFixture())
   })
 
-  it('rejects missing Claude skill adapters', () => {
+  void it('accepts the skills .gitignore written by pnpm', () => {
+    expectPass(createFixture(root => {
+      writeFixtureFile(root, '.claude/skills/.gitignore', '# pnpm\n/ai-core\n# pnpm end\n')
+    }))
+  })
+
+  void it('rejects unexpected tracked files in Claude skills', () => {
+    expectFail(
+      createFixture(root => {
+        writeFixtureFile(root, '.claude/skills/README.md', 'not a skill\n')
+      }),
+      /Unexpected tracked Claude skill adapter: \.claude\/skills\/README\.md/,
+    )
+  })
+
+  void it('rejects missing Claude skill adapters', () => {
     expectFail(
       createFixture(root => {
         removeFixturePath(root, '.claude/skills/likec4-gh-pr-triage')
@@ -139,7 +155,7 @@ describe('check-agent-skills', () => {
     )
   })
 
-  it('rejects non-symlink Claude skill adapters', () => {
+  void it('rejects non-symlink Claude skill adapters', () => {
     expectFail(
       createFixture(root => {
         removeFixturePath(root, '.claude/skills/likec4-issue-repro')
@@ -149,7 +165,7 @@ describe('check-agent-skills', () => {
     )
   })
 
-  it('rejects Claude skill adapters pointing to the wrong target', () => {
+  void it('rejects Claude skill adapters pointing to the wrong target', () => {
     expectFail(
       createFixture(root => {
         removeFixturePath(root, '.claude/skills/likec4-project-config-workflow')
@@ -163,7 +179,7 @@ describe('check-agent-skills', () => {
     )
   })
 
-  it('rejects repo-local skills without explicit Claude adapters', () => {
+  void it('rejects repo-local skills without explicit Claude adapters', () => {
     expectFail(
       createFixture(root => {
         writeFixtureFile(root, '.agents/skills/local-only/SKILL.md', validSkill('local-only'))
@@ -172,7 +188,7 @@ describe('check-agent-skills', () => {
     )
   })
 
-  it('rejects skill files without frontmatter', () => {
+  void it('rejects skill files without frontmatter', () => {
     expectFail(
       createFixture(root => {
         writeFixtureFile(root, '.agents/skills/likec4-gh-pr-triage/SKILL.md', '# LikeC4 PR triage\n')
@@ -181,7 +197,7 @@ describe('check-agent-skills', () => {
     )
   })
 
-  it('rejects skill names that drift from their directory', () => {
+  void it('rejects skill names that drift from their directory', () => {
     expectFail(
       createFixture(root => {
         writeFixtureFile(
@@ -194,7 +210,7 @@ describe('check-agent-skills', () => {
     )
   })
 
-  it('rejects skills without descriptions', () => {
+  void it('rejects skills without descriptions', () => {
     expectFail(
       createFixture(root => {
         writeFixtureFile(
@@ -207,7 +223,7 @@ describe('check-agent-skills', () => {
     )
   })
 
-  it('rejects unexpected skill metadata fields', () => {
+  void it('rejects unexpected skill metadata fields', () => {
     expectFail(
       createFixture(root => {
         writeFixtureFile(
@@ -220,7 +236,7 @@ describe('check-agent-skills', () => {
     )
   })
 
-  it('rejects skills without body content', () => {
+  void it('rejects skills without body content', () => {
     expectFail(
       createFixture(root => {
         writeFixtureFile(
@@ -233,7 +249,7 @@ describe('check-agent-skills', () => {
     )
   })
 
-  it('rejects missing checked skill helper scripts', () => {
+  void it('rejects missing checked skill helper scripts', () => {
     expectFail(
       createFixture(root => {
         removeFixturePath(

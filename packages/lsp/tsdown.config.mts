@@ -1,3 +1,4 @@
+import { stubBrotli } from '@likec4/devops/tsdown'
 import { defineConfig } from 'tsdown'
 
 export default defineConfig({
@@ -10,12 +11,12 @@ export default defineConfig({
   deps: {
     onlyBundle: false,
   },
-  outputOptions: {
-    keepNames: true,
-  },
   inputOptions: {
     resolve: {
       conditionNames: ['production', 'sources', 'node', 'import', 'default'],
     },
   },
+  plugins: [
+    stubBrotli(),
+  ],
 })

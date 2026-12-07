@@ -1,24 +1,26 @@
-# `@likec4/styles
+# `@likec4/styles`
 
 Shared preset and generated styles for [PandaCSS](https://panda-css.com/)
 
 ## Usage
 
+The preset requires Panda CSS 2. If you use Panda CSS 1, upgrade to Panda CSS 2 before you add it.
+
 ```bash
-pnpm add -D @likec4/styles @pandacss/dev
+pnpm add -D @likec4/styles @likec4/style-preset @pandacss/dev @pandacss/preset-base
 ```
 
 Configure your `panda.config.ts`:
 
 ```ts
-import likec4preset from '@likec4/styles/preset'
 import { defineConfig } from '@pandacss/dev'
 
 export default defineConfig({
   // Whether to use css reset
   importMap: '@likec4/styles',
   presets: [
-    likec4preset,
+    '@pandacss/preset-base',
+    '@likec4/style-preset',
   ],
   jsxFramework: 'react',
   include: [

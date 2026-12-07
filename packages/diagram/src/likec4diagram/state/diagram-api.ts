@@ -11,8 +11,6 @@ import type {
   NodeNotation as ElementNotation,
   ViewChange,
 } from '@likec4/core/types'
-import { DefaultWeakMap, invariant, nonNullable } from '@likec4/core/utils'
-import type { RefObject } from 'react'
 import type { PartialDeep } from 'type-fest'
 import type { TogglableFeature } from '../../context/DiagramFeatures'
 import type { EditorActorRef } from '../../editor/actor/machine'
@@ -21,15 +19,18 @@ import type { OverlaysActorRef } from '../../overlays/overlaysActor'
 import type { SearchActorRef } from '../../search/searchActor'
 import type { Types } from '../types'
 import type { AlignmentMode } from './aligners'
+import type { DistributionMode } from './distributors'
 import type { ElementViewDisplayVariant } from './machine.setup'
+import type { ResizeMode } from './machine.setup'
 import type {
   DiagramActorRef,
   DiagramContext,
   DiagramEvents,
 } from './types'
+import { invariant, nonNullable } from '@likec4/core/utils'
 import { findDiagramEdge, findDiagramNode, findNodeByModelFqn, typedSystem } from './utils'
 
-type Any = t.aux.Any
+type Any = t.aux.AnyLayouted
 type Unknown = t.aux.UnknownLayouted
 type ViewId<A> = t.aux.ViewId<A>
 type Fqn<A> = t.aux.Fqn<A>
@@ -37,33 +38,31 @@ type NodeId = t.aux.NodeId
 type EdgeId = t.aux.EdgeId
 
 export class DiagramApi<A extends Any = Unknown> {
-  private static cache = new DefaultWeakMap((ref: RefObject<DiagramActorRef>) => new DiagramApi(ref))
+  private static cache = new WeakMap<DiagramActorRef, DiagramApi<Unknown>>()
 
-  public static withActor(actorRef: RefObject<DiagramActorRef>): DiagramApi {
-    return this.cache.get(actorRef)
-  }
-
-  /**
-   * React ref to the diagram actor
-   */
-  readonly ref: RefObject<DiagramActorRef>
-
-  private constructor(actorRef: RefObject<DiagramActorRef>) {
-    this.ref = actorRef
+  public static withActor(actorRef: DiagramActorRef): DiagramApi<Unknown> {
+    let api = this.cache.get(actorRef)
+    if (!api) {
+      api = new DiagramApi(actorRef)
+      this.cache.set(actorRef, api)
+    }
+    return api
   }
 
   /**
    * @warning Do not use in render phase
    */
-  get actor(): DiagramActorRef {
-    return this.ref.current
+  readonly actor: DiagramActorRef
+
+  private constructor(actor: DiagramActorRef) {
+    this.actor = actor
   }
 
   /**
    * @warning Do not use in render phase
    */
   get currentView(): t.DiagramView<A> {
-    return this.ref.current.getSnapshot().context.view
+    return this.actor.getSnapshot().context.view
   }
 
   /**
@@ -71,7 +70,7 @@ export class DiagramApi<A extends Any = Unknown> {
    * @warning Do not use in render phase
    */
   editorActor(): EditorActorRef {
-    const editorActor = typedSystem(this.ref.current.system).editorActorRef
+    const editorActor = typedSystem(this.actor.system).editorActorRef
     return nonNullable(editorActor, 'Editor actor not found in actor system')
   }
 
@@ -80,7 +79,7 @@ export class DiagramApi<A extends Any = Unknown> {
    * @warning Do not use in render phase
    */
   overlays(): OverlaysActorRef {
-    const overlaysActor = typedSystem(this.ref.current.system).overlaysActorRef
+    const overlaysActor = typedSystem(this.actor.system).overlaysActorRef
     return nonNullable(overlaysActor, 'Overlays actor not found in actor system')
   }
 
@@ -89,7 +88,7 @@ export class DiagramApi<A extends Any = Unknown> {
    * @warning Do not use in render phase
    */
   searchActor(): SearchActorRef {
-    const searchActor = typedSystem(this.ref.current.system).searchActorRef
+    const searchActor = typedSystem(this.actor.system).searchActorRef
     return nonNullable(searchActor, 'Search actor not found in actor system')
   }
 
@@ -97,7 +96,7 @@ export class DiagramApi<A extends Any = Unknown> {
    * Send event to diagram actor
    */
   send(event: DiagramEvents): void {
-    this.ref.current.send(event)
+    this.actor.send(event)
   }
 
   /**
@@ -144,10 +143,20 @@ export class DiagramApi<A extends Any = Unknown> {
   }
 
   /**
-   * Open element details card
+   * Open details for a diagram node, or an explicit element/deployment subject outside the current view.
+   */
+  openNodeDetails(
+    target: NodeId | { type: 'element'; element: Fqn<A> } | { type: 'deployment'; deployment: t.aux.DeploymentFqn<A> },
+    fromNode?: NodeId,
+  ): void {
+    this.send({ type: 'open.nodeDetails', target, fromNode })
+  }
+
+  /**
+   * @deprecated Use `openNodeDetails({ type: 'element', element: fqn }, fromNode)`.
    */
   openElementDetails(fqn: Fqn<A>, fromNode?: NodeId): void {
-    this.send({ type: 'open.elementDetails', fqn, fromNode })
+    this.openNodeDetails({ type: 'element', element: fqn }, fromNode)
   }
 
   openRelationshipDetails(...params: [edgeId: EdgeId] | [source: Fqn<A>, target: Fqn<A>]): void {
@@ -178,6 +187,10 @@ export class DiagramApi<A extends Any = Unknown> {
     this.send({ type: 'unhighlight.all' })
   }
 
+  /**
+   * Select nodes and edges in the diagram
+   * @param target - Optional selection target. If not provided, resets selection
+   */
   select(target?: { nodes?: NodeId[]; edges?: (EdgeId | t.StepPath)[] }): void {
     const nodes = target?.nodes ?? []
     const edges = target?.edges ?? []
@@ -206,7 +219,7 @@ export class DiagramApi<A extends Any = Unknown> {
    * Start editing, either node or edge
    */
   startEditing(subject: 'node' | 'edge'): void {
-    const editorActor = typedSystem(this.ref.current.system).editorActorRef
+    const editorActor = typedSystem(this.actor.system).editorActorRef
     invariant(editorActor, 'No editor actor found in diagram actor system')
     editorActor.send({ type: 'edit.move.start', subject })
   }
@@ -217,7 +230,7 @@ export class DiagramApi<A extends Any = Unknown> {
    * @default false
    */
   stopEditing(wasChanged = false): void {
-    const editorActor = typedSystem(this.ref.current.system).editorActorRef
+    const editorActor = typedSystem(this.actor.system).editorActorRef
     invariant(editorActor, 'No editor actor found in diagram actor system')
     editorActor.send({ type: wasChanged ? 'edit.move.end' : 'edit.move.cancel' })
   }
@@ -227,7 +240,7 @@ export class DiagramApi<A extends Any = Unknown> {
    * @returns true if there was something to undo
    */
   undoEditing(): boolean {
-    const editorActor = typedSystem(this.ref.current.system).editorActorRef
+    const editorActor = typedSystem(this.actor.system).editorActorRef
     invariant(editorActor, 'No editor actor found in diagram actor system')
     const hasUndo = editorActor.getSnapshot().context.history !== null
     if (hasUndo) {
@@ -241,6 +254,20 @@ export class DiagramApi<A extends Any = Unknown> {
    */
   align(mode: AlignmentMode): void {
     this.send({ type: 'layout.align', mode })
+  }
+
+  /**
+   * Distribute nodes
+   */
+  distribute(mode: DistributionMode): void {
+    this.send({ type: 'layout.distribute', mode })
+  }
+
+  /**
+   * Make selected nodes the same width or height as the first selected node
+   */
+  resize(mode: ResizeMode): void {
+    this.send({ type: 'layout.resize', mode })
   }
 
   /**
@@ -262,7 +289,7 @@ export class DiagramApi<A extends Any = Unknown> {
    * Used by search to highlight an element on the current view.
    */
   focusOnElement(elementFqn: Fqn<A>): void {
-    const context = this.ref.current.getSnapshot().context
+    const context = this.actor.getSnapshot().context
     const node = findNodeByModelFqn(context.xynodes, elementFqn)
     if (node) {
       this.send({ type: 'focus.node', nodeId: node.id as NodeId, autoUnfocus: true })
@@ -273,28 +300,28 @@ export class DiagramApi<A extends Any = Unknown> {
    * @warning Do not use in render phase
    */
   getContext(): DiagramContext {
-    return this.ref.current.getSnapshot().context
+    return this.actor.getSnapshot().context
   }
 
   /**
    * @warning Do not use in render phase
    */
   findDiagramNode(xynodeId: string): t.DiagramNode<A> | null {
-    return findDiagramNode(this.ref.current.getSnapshot().context, xynodeId)
+    return findDiagramNode(this.actor.getSnapshot().context, xynodeId)
   }
 
   /**
    * @warning Do not use in render phase
    */
   findEdge(xyedgeId: string): Types.Edge | null {
-    return this.ref.current.getSnapshot().context.xyedges.find(e => e.data.id === xyedgeId) ?? null
+    return this.actor.getSnapshot().context.xyedges.find(e => e.data.id === xyedgeId) ?? null
   }
 
   /**
    * @warning Do not use in render phase
    */
   findDiagramEdge(xyedgeId: string): t.DiagramEdge<A> | null {
-    return findDiagramEdge(this.ref.current.getSnapshot().context, xyedgeId)
+    return findDiagramEdge(this.actor.getSnapshot().context, xyedgeId)
   }
 
   startWalkthrough(stepId?: t.StepPath): void {
@@ -311,6 +338,21 @@ export class DiagramApi<A extends Any = Unknown> {
 
   stopWalkthrough(): void {
     this.send({ type: 'walkthrough.end' })
+  }
+
+  /**
+   * Starts comparing manual layout with the latest auto layout.
+   * Ignored if the view has no layout drifts, or the feature is disabled.
+   */
+  startCompare(): void {
+    this.send({ type: 'compare.start' })
+  }
+
+  /**
+   * Stops comparing layouts, switches back to manual layout (if auto is active)
+   */
+  endCompare(): void {
+    this.send({ type: 'compare.end' })
   }
 
   toggleFeature(feature: TogglableFeature, forceValue?: boolean): void {

@@ -5,13 +5,14 @@
 //
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
-import { autoPlacement, autoUpdate, computePosition, hide, offset, size } from '@floating-ui/dom'
-import { nameFromFqn } from '@likec4/core'
 import type { LikeC4Model } from '@likec4/core/model'
 import type { DiagramEdge, DiagramNode, EdgeId, ViewId } from '@likec4/core/types'
+import { autoPlacement, autoUpdate, computePosition, hide, offset, size } from '@floating-ui/dom'
+import { nameFromFqn } from '@likec4/core'
 import { css, cx } from '@likec4/styles/css'
 import { Box, HStack, styled, VStack } from '@likec4/styles/jsx'
 import { bleed } from '@likec4/styles/patterns'
+import { token } from '@likec4/styles/tokens'
 import {
   ActionIcon,
   Button,
@@ -36,8 +37,9 @@ import {
   useState,
 } from 'react'
 import { clamp, entries, filter, isEmpty, isTruthy, map, partition, pipe } from 'remeda'
-import { Markdown } from '../../base-primitives'
+import { ElementTag } from '../../base-primitives/element/ElementTags'
 import { Link } from '../../components/Link'
+import { MarkdownWithRefs } from '../../components/markdown'
 import { PortalToContainer } from '../../components/PortalToContainer'
 import { useRootContainerRef } from '../../context'
 import { useEnabledFeatures } from '../../context/DiagramFeatures'
@@ -212,7 +214,7 @@ const RelationshipPopoverInternal = ({
   onMouseLeave,
 }: RelationshipPopoverInternalProps) => {
   const ref = useRef<HTMLDivElement>(null)
-  const { enableNavigateTo, enableVscode } = useEnabledFeatures()
+  const { enableNavigateTo, enableVscode, enableSearch } = useEnabledFeatures()
 
   const containerRef = useRootContainerRef()
 
@@ -305,6 +307,7 @@ const RelationshipPopoverInternal = ({
             diagram.openSource({ relation: relationship.id })
           } :
           undefined}
+        onTagClick={enableSearch ? tag => diagram.openSearch(`#${tag}`) : undefined}
       />
     </Fragment>
   )
@@ -401,6 +404,7 @@ const Relationship = forwardRef<
     targetNode: DiagramNode
     onOpenSource?: (() => void) | undefined
     onNavigateTo?: (() => void) | undefined
+    onTagClick?: ((tag: string) => void) | undefined
   }
 >(({
   relationship: r,
@@ -408,15 +412,24 @@ const Relationship = forwardRef<
   targetNode,
   onNavigateTo,
   onOpenSource,
+  onTagClick,
 }, ref) => {
   const sourceId = getEndpointId(r, 'source', sourceNode)
   const targetId = getEndpointId(r, 'target', targetNode)
   const links = r.links
+  const tags = r.tags
+  const infoIconRef = useRef<HTMLDivElement>(null)
+  const [metadataPortalTarget, setMetadataPortalTarget] = useState<HTMLDialogElement | null>(null)
 
   // Build metadata tooltip content
   const metadataEntries = r.hasMetadata()
     ? entries(r.getMetadata()).sort(([a], [b]) => a.localeCompare(b))
     : null
+
+  const hasMetadata = metadataEntries !== null
+  useEffect(() => {
+    setMetadataPortalTarget(infoIconRef.current?.closest('dialog') ?? null)
+  }, [hasMetadata])
 
   const metadataTooltipLabel = metadataEntries && (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
@@ -448,6 +461,7 @@ const Relationship = forwardRef<
                   fontWeight: 'bold',
                   minWidth: '110px',
                   color: '#495057',
+                  overflowWrap: 'anywhere',
                 }}>
                 {key}:
               </span>
@@ -456,6 +470,7 @@ const Relationship = forwardRef<
                   color: '#212529',
                   wordBreak: 'break-word',
                   flex: 1,
+                  minWidth: '50%',
                 }}>
                 {displayValue}
               </span>
@@ -540,13 +555,16 @@ const Relationship = forwardRef<
           <Tooltip
             label={metadataTooltipLabel}
             w={350}
+            multiline
             position="right"
             offset={10}
             openDelay={300}
             withArrow
             bg="white"
             c="dark"
+            zIndex={token.var('zIndex.tooltip')}
             withinPortal
+            portalProps={metadataPortalTarget ? { target: metadataPortalTarget } : {}}
             styles={{
               tooltip: {
                 boxShadow: '0 4px 12px rgba(0, 0, 0, 0.15)',
@@ -554,7 +572,7 @@ const Relationship = forwardRef<
               },
             }}
           >
-            <Box display="inline-flex">
+            <Box ref={infoIconRef} display="inline-flex">
               <IconInfoCircle
                 size={14}
                 opacity={0.5}
@@ -581,6 +599,25 @@ const Relationship = forwardRef<
           </Text>
         </HStack>
       )}
+      {tags.length > 0 && (
+        <HStack gap="2" alignItems="center">
+          <Label>tags</Label>
+          <HStack gap="1" flexWrap="wrap">
+            {tags.map(tag => (
+              <ElementTag
+                key={tag}
+                tag={tag}
+                {...onTagClick && {
+                  cursor: 'pointer',
+                  onClick: (e) => {
+                    e.stopPropagation()
+                    onTagClick(tag)
+                  },
+                }} />
+            ))}
+          </HStack>
+        </HStack>
+      )}
       {r.summary.nonEmpty && (
         <>
           <Label>description</Label>
@@ -596,7 +633,7 @@ const Relationship = forwardRef<
               },
             }}
           >
-            <Markdown value={r.summary} fontSize={'sm'} textScale={0.875} />
+            <MarkdownWithRefs value={r.summary} fontSize={'sm'} textScale={0.875} />
           </Box>
         </>
       )}
@@ -604,7 +641,7 @@ const Relationship = forwardRef<
         <>
           <Label>links</Label>
           <HStack gap="1" flexWrap={'wrap'}>
-            {links.map((link) => <Link key={link.url} size="sm" value={link} />)}
+            {links.map((link, i) => <Link key={`${link.url}-${link.title ?? i}`} size="sm" value={link} />)}
           </HStack>
         </>
       )}

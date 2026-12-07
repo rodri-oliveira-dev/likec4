@@ -916,6 +916,9 @@ describe('formating', () => {
             view {
               autoLayout     TopBottom   123   321
             }
+            view {
+              autoLayout     TopBottom   123   321   80    ortho
+            }
           }`,
         ).toMatchInlineSnapshot(`
           "
@@ -925,6 +928,9 @@ describe('formating', () => {
             }
             view {
               autoLayout TopBottom 123 321
+            }
+            view {
+              autoLayout TopBottom 123 321 80 ortho
             }
           }"
         `),
@@ -979,6 +985,39 @@ describe('formating', () => {
           }"
         `),
     )
+
+    it('formats deployment groups', async ({ expect, format }) =>
+      expect(
+        await format`
+        views {
+        deployment view prod {
+        group   "Servers"{
+        color    amber
+        border   solid
+        opacity   20%
+        include    prod.app
+        group   "Nested"{
+        exclude    prod.api
+        }
+        }
+        }
+        }`,
+      ).toMatchInlineSnapshot(`
+          "
+          views {
+            deployment view prod {
+              group 'Servers' {
+                color amber
+                border solid
+                opacity 20%
+                include prod.app
+                group 'Nested' {
+                  exclude prod.api
+                }
+              }
+            }
+          }"
+        `))
 
     it('formats chained dynamic steps', async ({ expect, format }) =>
       await expect(format`
@@ -1318,6 +1357,34 @@ describe('formating', () => {
             }
           }"
         `),
+    )
+
+    it(
+      'formats link and metadata colons idempotently',
+      async ({ expect, format }) => {
+        const expected = [
+          '',
+          'model {',
+          '  system sys1 {',
+          '    link: https://example.com',
+          '    metadata {',
+          '      key: \'value\'',
+          '    }',
+          '  }',
+          '}',
+        ].join('\n')
+        const once = await format(`
+          model {
+            system sys1 {
+              link :https://example.com
+              metadata {
+                key :'value'
+              }
+            }
+          }`)
+        expect(once).toBe(expected)
+        expect(await format(once)).toBe(expected)
+      },
     )
 
     it(
@@ -2236,5 +2303,27 @@ describe('formating', () => {
 
       expect(stage1).toBe(stage2)
     })
+  })
+
+  describe('formats descriptionFile', () => {
+    it(
+      'formats the property of a path-valued file reference',
+      async ({ expect, format }) =>
+        expect(
+          await format`
+          model {
+            component c1 {
+              descriptionFile   :   ./spec.md   ;
+            }
+          }`,
+        ).toMatchInlineSnapshot(`
+          "
+          model {
+            component c1 {
+              descriptionFile: ./spec.md ;
+            }
+          }"
+        `),
+    )
   })
 })

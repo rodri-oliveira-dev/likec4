@@ -1,20 +1,19 @@
+import type { CstNode } from 'langium'
+import type { LikeC4Services } from '../module'
+import type { ChangeView } from '../protocol'
+import type { ProjectData } from '../workspace/ProjectsManager'
 import { type scalar, type ViewChange, type ViewId, nonNullable } from '@likec4/core'
 import { splitViewFolderPath, VIEW_FOLDERS_SEPARATOR } from '@likec4/core/model'
 import {
   type AnyOp,
   indent,
-  materialize,
   ops,
   print,
   withctx,
 } from '@likec4/generators/likec4'
-import type { CstNode } from 'langium'
-import { filter, findLast, hasAtLeast, isTruthy, last, map, pipe, piped } from 'remeda'
+import { filter, hasAtLeast, isTruthy, last, map, pipe, piped } from 'remeda'
 import { Position, TextEdit } from 'vscode-languageserver-protocol'
 import { type ParsedLikeC4LangiumDocument, ast } from '../ast'
-import type { LikeC4Services } from '../module'
-import type { ChangeView } from '../protocol'
-import type { ProjectData } from '../workspace/ProjectsManager'
 
 export type ViewChangePayload<Op extends ViewChange['op']> = {
   viewId: ViewId
@@ -135,7 +134,8 @@ const doubleIndent = (op: AnyOp): AnyOp =>
 function updateViewTitle(viewAst: ast.LikeC4View, title: string): TextEdit {
   const existing = findExistingViewProperty(viewAst, 'title')
 
-  const parents = splitViewFolderPath(viewAst.$container.folder ?? '')
+  const folder = ast.isModelViews(viewAst.$container) ? viewAst.$container.folder ?? '' : ''
+  const parents = splitViewFolderPath(folder)
   const viewpath = splitViewFolderPath(title)
   while (viewpath[0] && parents[0] === viewpath[0]) {
     viewpath.shift()
@@ -228,7 +228,10 @@ function updateViewTags(
 }
 
 function updateViewDescription(viewAst: ast.LikeC4View, description: scalar.MarkdownOrString): TextEdit[] {
+  // A view described from a file is still the description: replace that property rather than adding
+  // a second one, which the validation rejects
   const existing = findExistingViewProperty(viewAst, 'description')
+    ?? findExistingViewProperty(viewAst, 'descriptionFile')
 
   const descriptionOut = withctx(
     { description },

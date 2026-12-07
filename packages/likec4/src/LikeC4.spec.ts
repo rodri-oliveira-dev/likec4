@@ -1,5 +1,5 @@
-import { UriUtils } from 'langium'
 import path from 'path'
+import { UriUtils } from 'langium'
 import { map, mapToObj, pipe } from 'remeda'
 import { describe, it } from 'vitest'
 import { LikeC4 } from './LikeC4'
@@ -290,6 +290,12 @@ describe('LikeC4', () => {
             "views.c4",
           ],
           "folder": "cloud-system",
+        },
+        "customization-roughjs": {
+          "documents": [
+            "model.c4",
+          ],
+          "folder": "customization-roughjs",
         },
         "dyn-config": {
           "documents": [

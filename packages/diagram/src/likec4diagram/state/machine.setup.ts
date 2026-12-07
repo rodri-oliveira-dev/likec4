@@ -5,12 +5,6 @@
 //
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
-import {
-  hasProp,
-  isDynamicView,
-  nonexhaustive,
-} from '@likec4/core'
-import { BBox } from '@likec4/core/geometry'
 import type {
   DiagramEdge,
   DiagramNode,
@@ -22,6 +16,7 @@ import type {
   LayoutType,
   NodeId,
   NodeNotation as ElementNotation,
+  ProjectId,
   StepPath,
   ViewChange,
   ViewId,
@@ -29,8 +24,20 @@ import type {
 } from '@likec4/core/types'
 import type { EdgeChange, NodeChange, Rect, Viewport } from '@xyflow/system'
 import type { MouseEvent } from 'react'
-import { isTruthy, mapValues } from 'remeda'
 import type { PartialDeep } from 'type-fest'
+import type { XYFlowInstance, XYStoreApi } from '../../hooks/useXYFlow'
+import type { OpenSourceParams, RelationshipBrowserScope, ViewPaddings } from '../../LikeC4Diagram.props'
+import type { DetailsSubject } from '../../overlays/element-details/subject'
+import type { Types } from '../types'
+import type { AlignmentMode } from './aligners'
+import type { DistributionMode } from './distributors'
+import {
+  hasProp,
+  isDynamicView,
+  nonexhaustive,
+} from '@likec4/core'
+import { BBox } from '@likec4/core/geometry'
+import { isTruthy, mapValues } from 'remeda'
 import {
   type ActorRefFromLogic,
   type StateMachine,
@@ -38,18 +45,14 @@ import {
   assertEvent,
   setup,
 } from 'xstate'
+import { and, not, or, stateIn } from 'xstate/guards'
 import { MaxZoom, MinZoom } from '../../base'
 import { type EnabledFeatures, type TogglableFeature, DefaultFeatures } from '../../context/DiagramFeatures'
 import { editorActorLogic } from '../../editor/actor/machine'
-import type { XYFlowInstance, XYStoreApi } from '../../hooks/useXYFlow'
-import type { OpenSourceParams, RelationshipBrowserScope, ViewPaddings } from '../../LikeC4Diagram.props'
 import { navigationPanelActorLogic } from '../../navigationpanel/actor'
-import { xyflow } from '../../overlays/element-details/TabPanelRelationships.css'
 import { overlaysActorLogic } from '../../overlays/overlaysActor'
 import { searchActorLogic } from '../../search/searchActor'
 import { defineActors } from '../../utils/defineActors'
-import type { Types } from '../types'
-import type { AlignmentMode } from './aligners'
 import { type HotKeyEvent, hotkeyActorLogic } from './hotkeyActor'
 import { type MediaPrintEvent, mediaPrintActorLogic } from './mediaPrintActor'
 import { DiagramToggledFeaturesPersistence } from './persistence'
@@ -81,6 +84,8 @@ export interface NavigationHistoryEntry {
   activeWalkthrough?: null | StepPath
 }
 
+export type ResizeMode = 'Width' | 'Height'
+
 export interface NavigationHistory {
   history: ReadonlyArray<NavigationHistoryEntry>
   currentIndex: number
@@ -88,6 +93,11 @@ export interface NavigationHistory {
 
 export interface Input {
   view: DiagramView
+  /**
+   * Project the view belongs to
+   * @default 'default'
+   */
+  projectId?: ProjectId | undefined
   xystore: XYStoreApi
   zoomable: boolean
   pannable: boolean
@@ -109,6 +119,7 @@ export type ToggledFeatures = {
 }
 
 export interface Context extends Input {
+  projectId: ProjectId
   relationshipBrowserScope: RelationshipBrowserScope
   xynodes: Types.Node[]
   xyedges: Types.Edge[]
@@ -144,6 +155,10 @@ export interface Context extends Input {
     clicks: number
     timestamp: number
   }
+  /**
+   * Ids of selected nodes, in the order they were selected
+   */
+  nodeSelectionOrder: ReadonlyArray<string>
   focusedNode: NodeId | null
   autoUnfocusTimer: boolean
   activeElementDetails: null | {
@@ -176,6 +191,7 @@ export interface Context extends Input {
 export function Context({ input }: { input: Input }): Context {
   return {
     ...input,
+    projectId: input.projectId ?? 'default' as ProjectId,
     fitView: input.fitView ?? true,
     relationshipBrowserScope: input.relationshipBrowserScope ?? 'view',
     xynodes: [],
@@ -186,7 +202,6 @@ export function Context({ input }: { input: Input }): Context {
     },
     toggledFeatures: DiagramToggledFeaturesPersistence.read() ?? {
       enableReadOnly: true,
-      enableCompareWithLatest: false,
     },
     initialized: {
       xydata: false,
@@ -195,6 +210,7 @@ export function Context({ input }: { input: Input }): Context {
     viewportChangedManually: false,
     lastOnNavigate: null,
     lastClickedNode: null,
+    nodeSelectionOrder: [],
     focusedNode: null,
     autoUnfocusTimer: false,
     activeElementDetails: null,
@@ -245,6 +261,7 @@ export type Events =
   | {
     type: 'update.view'
     view: DiagramView
+    projectId?: ProjectId | undefined
     source?: 'editor' | 'external'
   }
   | {
@@ -252,22 +269,34 @@ export type Events =
     type: 'update.view'
     view: DiagramView
     source?: 'editor' | 'external'
+    projectId?: ProjectId | undefined
     xynodes: Types.Node[]
     xyedges: Types.Edge[]
   }
   | { type: 'update.view-bounds'; bounds: BBox }
-  | { type: 'update.inputs'; inputs: Partial<Omit<Input, 'view' | 'xystore' | 'dynamicViewVariant' | 'features'>> }
+  | {
+    type: 'update.inputs'
+    inputs: Partial<Omit<Input, 'view' | 'xystore' | 'dynamicViewVariant' | 'features' | 'projectId'>>
+  }
   | { type: 'update.features'; features: EnabledFeatures }
   | ({ type: 'open.source' } & OpenSourceParams)
-  | { type: 'open.elementDetails'; fqn: Fqn; fromNode?: NodeId | undefined }
+  | { type: 'open.nodeDetails'; target: NodeId | DetailsSubject; fromNode?: NodeId | undefined }
   | { type: 'open.relationshipDetails'; params: { edgeId: EdgeId } | { source: Fqn; target: Fqn } }
   | { type: 'open.relationshipsBrowser'; fqn: Fqn; scope?: RelationshipBrowserScope | undefined }
   | { type: 'open.search'; search?: string }
   // | { type: 'close.overlay' }
-  | { type: 'navigate.to'; viewId: ViewId; fromNode?: NodeId | undefined; focusOnElement?: Fqn | undefined }
+  | {
+    type: 'navigate.to'
+    viewId: ViewId
+    fromNode?: NodeId | undefined
+    focusOnElement?: Fqn | undefined
+    projectId?: ProjectId | undefined
+  }
   | { type: 'navigate.back' }
   | { type: 'navigate.forward' }
   | { type: 'layout.align'; mode: AlignmentMode }
+  | { type: 'layout.distribute'; mode: DistributionMode }
+  | { type: 'layout.resize'; mode: ResizeMode }
   | { type: 'layout.resetEdgeControlPoints' }
   | { type: 'layout.resetManualLayout' }
   | { type: 'focus.node'; nodeId: NodeId; autoUnfocus?: boolean }
@@ -278,6 +307,8 @@ export type Events =
   | { type: 'walkthrough.step'; direction: 'next' | 'prev'; stepId?: never }
   | { type: 'walkthrough.step'; stepId: StepPath; direction?: never }
   | { type: 'walkthrough.end' }
+  | { type: 'compare.start' }
+  | { type: 'compare.end' }
   | { type: 'sequence.flow.collapse'; flowId: StepPath }
   | { type: 'sequence.flow.expand'; flowId: StepPath }
   | { type: 'sequence.flow.toggle'; flowId: StepPath }
@@ -296,7 +327,7 @@ export type Events =
 
 export type EmittedEvents =
   | { type: 'initialized'; instance: XYFlowInstance }
-  | { type: 'navigateTo'; viewId: ViewId }
+  | { type: 'navigateTo'; viewId: ViewId; projectId: ProjectId }
   | { type: 'openSource'; params: OpenSourceParams }
   | { type: 'paneClick' }
   | { type: 'nodeClick'; node: DiagramNode; xynode: Types.Node }
@@ -310,41 +341,59 @@ export type EmittedEvents =
 
 export type ActionArg = { context: Context; event: Events }
 
-export const deriveToggledFeatures = (context: Context): Required<ToggledFeatures> => {
-  let toggledFeatures = context.toggledFeatures
+/**
+ * Tag of the `ready.comparing` state (comparing manual layout with the latest auto layout)
+ */
+export const ComparingTag = 'comparing'
 
-  const hasActiveWalkthrough = isTruthy(context.activeWalkthrough)
-
-  const enableCompareWithLatest = context.features.enableCompareWithLatest
-    && (toggledFeatures.enableCompareWithLatest ?? false)
-    && isTruthy(context.view._layout)
-    // Compare with latest is disabled during active walkthrough
-    && !hasActiveWalkthrough
-
-  /**
-   * Readonly mode is enabled when:
-   * - Global `features.enableReadOnly` is true (even if toggled off at runtime)
-   * OR
-   * - Runtime feature `ReadOnly` is toggled on (default is off)
-   * OR
-   * - This is a dynamic view in 'sequence' variant
-   * OR
-   * - There is an active walkthrough
-   */
-  const enableReadOnly = context.features.enableReadOnly
-    || (toggledFeatures.enableReadOnly ?? false)
-    // Active walkthrough forces readonly
-    || hasActiveWalkthrough
-    // Compare with latest enforces readonly
-    || (enableCompareWithLatest && context.view._layout === 'auto')
-
-  return {
-    enableCompareWithLatest,
-    enableReadOnly,
-  }
+/**
+ * Minimal snapshot shape required to derive runtime features
+ */
+export type DiagramSnapshotLike = {
+  context: Context
+  hasTag(tag: string): boolean
 }
 
-const isReadOnly = (context: Context) => deriveToggledFeatures(context).enableReadOnly
+/**
+ * Returns true if the diagram is in `ready.comparing` state
+ */
+export const isComparingLayouts = (snapshot: Pick<DiagramSnapshotLike, 'hasTag'>): boolean =>
+  snapshot.hasTag(ComparingTag)
+
+/**
+ * Readonly mode is enabled when:
+ * - Global `features.enableReadOnly` is true (even if toggled off at runtime)
+ * OR
+ * - Runtime feature `ReadOnly` is toggled on
+ * OR
+ * - There is an active walkthrough
+ * OR
+ * - Comparing layouts, and auto layout is active
+ */
+const isReadOnlyContext = (context: Context, isComparing: boolean): boolean =>
+  context.features.enableReadOnly
+  || (context.toggledFeatures.enableReadOnly ?? false)
+  // Active walkthrough forces readonly
+  || isTruthy(context.activeWalkthrough)
+  // Comparing with auto layout enforces readonly
+  || (isComparing && context.view._layout === 'auto')
+
+/**
+ * Derives runtime features (toggled features combined with the state of the diagram)
+ */
+export const deriveToggledFeatures = (snapshot: DiagramSnapshotLike): Required<ToggledFeatures> => ({
+  enableReadOnly: isReadOnlyContext(snapshot.context, isComparingLayouts(snapshot)),
+})
+
+/**
+ * Returns true if comparing layouts is possible:
+ * feature is enabled, view is layouted and has drifts
+ */
+export const canCompareLayouts = (context: Context): boolean =>
+  context.features.enableCompareWithLatest
+  && isTruthy(context.view._layout)
+  && !!context.view.drifts
+  && context.view.drifts.length > 0
 
 export function isActiveSequenceWalkthrough(
   context: Context,
@@ -355,6 +404,41 @@ export function isActiveSequenceWalkthrough(
 } {
   return isDynamicView(context.view) && context.dynamicViewVariant === 'sequence' && !!context.activeWalkthrough &&
     hasProp(context.view, 'flow')
+}
+
+export const targetState = {
+  idle: '#idle',
+  focused: '#focused',
+  walkthrough: '#walkthrough',
+  printing: '#printing',
+  comparing: '#comparing',
+  navigating: '#navigating',
+}
+
+type GuardArgs = { context: Context; event: Events }
+
+/**
+ * Guard: diagram is readonly (see {@link isReadOnlyContext}).
+ * Uses `stateIn` to check if comparing layouts, as guards don't have access to the state value.
+ */
+const isReadOnly = or([
+  ({ context }: GuardArgs) => isReadOnlyContext(context, false),
+  and([
+    stateIn(targetState.comparing),
+    ({ context }: GuardArgs) => context.view._layout === 'auto',
+  ]),
+])
+
+const isSameViewUpdate = ({ context, event }: GuardArgs) => {
+  if (event.type === 'update.view') {
+    const projectId = event.projectId ?? context.projectId
+    return context.view.id === event.view.id && context.projectId === projectId
+  }
+  if (event.type === 'navigate.to') {
+    const projectId = event.projectId ?? context.projectId
+    return context.view.id === event.viewId && context.projectId === projectId
+  }
+  return false
 }
 
 const actors = defineActors({
@@ -386,8 +470,11 @@ export const machine = setup({
     'isReady': ({ context }) => context.initialized.xydata && context.initialized.xyflow,
     'enabled: Editor': ({ context }) => context.features.enableEditor,
     'enabled: FitView': ({ context }) => context.features.enableFitView,
-    'enabled: FocusMode': ({ context }) => context.features.enableFocusMode && isReadOnly(context),
-    'enabled: Readonly': ({ context }) => isReadOnly(context),
+    'enabled: FocusMode': and([
+      ({ context }) => context.features.enableFocusMode,
+      isReadOnly,
+    ]),
+    'enabled: Readonly': isReadOnly,
     'enabled: RelationshipDetails': ({ context }) => context.features.enableRelationshipDetails,
     'enabled: Search': ({ context }) => context.features.enableSearch,
     'enabled: ElementDetails': ({ context }) => context.features.enableElementDetails,
@@ -402,33 +489,21 @@ export const machine = setup({
       context.features.enableElementDetails ||
       context.features.enableRelationshipBrowser ||
       context.features.enableRelationshipDetails,
-    'not readonly': ({ context }) => !isReadOnly(context),
+    'not readonly': not(isReadOnly),
+    'can compare layouts': ({ context }) => canCompareLayouts(context),
     'is dynamic view': ({ context }) => context.view._type === 'dynamic',
     'is dynamic view in sequence variant': ({ context }) =>
       context.view._type === 'dynamic' && context.dynamicViewVariant === 'sequence',
-    'is same view': ({ context, event }) => {
-      assertEvent(event, ['update.view', 'navigate.to'])
-      if (event.type === 'update.view') {
-        return context.view.id === event.view.id
-      }
-      if (event.type === 'navigate.to') {
-        return context.view.id === event.viewId
-      }
-      nonexhaustive(event)
-    },
-    'is another view': ({ context, event }) => {
-      assertEvent(event, ['update.view', 'navigate.to'])
-      if (event.type === 'update.view') {
-        return context.view.id !== event.view.id
-      }
-      if (event.type === 'navigate.to') {
-        return context.view.id !== event.viewId
-      }
-      nonexhaustive(event)
-    },
+    'is same view': isSameViewUpdate,
+    'is another view': not(isSameViewUpdate),
     'click: node has modelFqn': ({ event }) => {
       assertEvent(event, 'xyflow.nodeClick')
       return 'modelFqn' in event.node.data
+    },
+    'click: node has details': ({ event }) => {
+      assertEvent(event, 'xyflow.nodeClick')
+      const data = event.node.data
+      return ('deploymentFqn' in data && !!data.deploymentFqn) || ('modelFqn' in data && !!data.modelFqn)
     },
     'click: selected node': ({ event }) => {
       assertEvent(event, 'xyflow.nodeClick')
@@ -500,13 +575,5 @@ export interface BaseDiagramMachineLogic<
 }
 
 export type BaseDiagramActorRef = ActorRefFromLogic<BaseDiagramMachineLogic>
-
-export const targetState = {
-  idle: '#idle',
-  focused: '#focused',
-  walkthrough: '#walkthrough',
-  printing: '#printing',
-  navigating: '#navigating',
-}
 
 export const to = mapValues(targetState, (id) => ({ target: id }))

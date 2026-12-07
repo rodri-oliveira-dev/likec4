@@ -1,6 +1,6 @@
+import type { ElementDetailsActorRef, ElementDetailsSnapshot } from './actor'
 import { useSelector } from '@xstate/react'
 import { shallowEqual } from 'fast-equals'
-import type { ElementDetailsActorRef, ElementDetailsSnapshot } from './actor'
 import { ElementDetailsActorContext } from './actorContext'
 import { ElementDetailsCard } from './ElementDetailsCard'
 
@@ -13,7 +13,7 @@ const selector = (s: ElementDetailsSnapshot) => ({
   viewId: s.context.currentView.id,
   fromNode: s.context.initiatedFrom.node,
   rectFromNode: s.context.initiatedFrom.clientRect,
-  fqn: s.context.subject,
+  subject: s.context.subject,
 })
 
 export function ElementDetails({

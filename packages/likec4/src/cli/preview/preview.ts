@@ -1,20 +1,30 @@
-import { fromWorkspace } from '@likec4/language-services/node'
+import { resolveAppConfig, startPreview } from '@likec4/spa/vite'
 import isInsideContainer from 'is-inside-container'
+import k from 'tinyrainbow'
+import { createLikeC4Logger } from '../../logger'
+import { appFromPackage } from '../../vite/app-from-package'
 import { printServerUrls } from '../../vite/printServerUrls'
-import { vitePreview } from '../../vite/vite-preview'
+import { relativeToCwd } from '../../vite/utils'
+import { initLikeC4 } from '../utils'
 
 type HandlerParams = {
   /**
-   * The directory where c4 files are located.
+   * `--app-config <file>` or `false` for `--no-app-config`
    */
-  path: string
+  appConfig?: string | boolean | undefined
   /**
-   * output directory
+   * The directory where c4 files are located.
+   * @default workspace from the app config, or the current directory
+   */
+  path?: string | undefined
+  /**
+   * Output directory of the production build
+   * @default `build.outDir` from the app config, or `dist` in the workspace
    */
   output?: string | undefined
   /**
    * base url the app is being served from
-   * @default '/'
+   * @default `base` from the app config, or '/'
    */
   base?: string | undefined
 
@@ -25,21 +35,29 @@ type HandlerParams = {
   listen?: string | undefined
 }
 
-/** Runs the LikeC4 preview server (static build) for the given workspace path. */
+/**
+ * Runs the LikeC4 preview server (static build) for the given workspace path.
+ * The workspace, the output directory and the base url come from the app config, the same way `likec4 build` reads them.
+ */
 export async function handler({
+  appConfig,
   path,
-  output: outputDir,
+  output,
   base,
   listen,
 }: HandlerParams) {
-  const languageServices = await fromWorkspace(path, {
-    watch: false,
-  })
+  const config = await resolveAppConfig({ appConfig, path, output, base })
+  if (config.configFile) {
+    createLikeC4Logger('c4:preview').info(`${k.cyan('app config')} ${k.dim(relativeToCwd(config.configFile))}`)
+  }
 
-  const server = await vitePreview({
-    base,
-    languageServices,
-    outputDir,
+  const languageServices = await initLikeC4({ path: config.workspace })
+
+  const server = await startPreview({
+    app: appFromPackage(),
+    base: config.base,
+    likec4: languageServices,
+    outputDir: config.build.outDir,
     open: !isInsideContainer(),
     listen,
   })

@@ -5,27 +5,37 @@
 //
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
+import type { ParsedLikeC4LangiumDocument } from '../ast'
+import type {
+  LikeC4ManualLayouts,
+  ManualLayoutsSnapshot,
+} from '../filesystem'
+import type { LikeC4Services } from '../module'
+import type { LikeC4DescriptionFiles } from './description-files/LikeC4DescriptionFiles'
+import type { LastSeenArtifacts } from './last-seen-artifacts'
+import type { LikeC4ModelParser } from './model-parser'
 import {
-  type ProjectId,
   type UnknownComputed,
   type UnknownParsed,
   _stage,
   _type,
   GlobalFqn,
+  ProjectId,
 } from '@likec4/core'
-import { computeView } from '@likec4/core/compute-view'
+import { computeView, withoutDiffOnlyReferences } from '@likec4/core/compute-view'
 import { LikeC4Model } from '@likec4/core/model'
-import type * as c4 from '@likec4/core/types'
-import { loggable } from '@likec4/log'
+import * as c4 from '@likec4/core/types'
+import { LRUMap, objectHash, stringHash } from '@likec4/core/utils'
+import { type Logger, loggable } from '@likec4/log'
 import {
-  type DocumentBuilder,
+  type Cancellation,
   type LangiumDocument,
-  type URI,
   type WorkspaceLock,
-  ContextCache,
   Disposable,
   DocumentState,
   interruptAndCheck,
+  SimpleCache,
+  URI,
 } from 'langium'
 import {
   entries,
@@ -35,6 +45,7 @@ import {
   identity,
   indexBy,
   isArray,
+  isEmptyish,
   map,
   mapValues,
   pipe,
@@ -43,19 +54,13 @@ import {
   unique,
   values,
 } from 'remeda'
-import type { CancellationToken } from 'vscode-jsonrpc'
-import type { LikeC4ManualLayouts, ManualLayoutsSnapshot } from '../filesystem'
+import { CancellationToken } from 'vscode-jsonrpc'
 import { isNotLikeC4Builtin } from '../likec4lib'
 import { logger as mainLogger } from '../logger'
-import type { LikeC4Services } from '../module'
 import { ADisposable, performanceMark } from '../utils'
 import { assignNavigateTo } from '../view-utils'
-import { type Project, ProjectsManager } from '../workspace'
+import { type LikeC4DocumentBuilder, type ProjectData, ProjectsManager } from '../workspace'
 import { type BuildModelData, buildModelData } from './builder/buildModel'
-import type { LastSeenArtifacts } from './last-seen-artifacts'
-import type { LikeC4ModelParser } from './model-parser'
-
-const builderLogger = mainLogger.getChild('builder')
 
 type ModelParsedListener = (projectId: ProjectId, docs: URI[]) => void
 
@@ -100,43 +105,60 @@ function withImportedScopedViewTitles(
   })
 }
 
+type ProjectDocumentsCache =
+  | {
+    project: ProjectData
+    hash: string
+    docs: c4.NonEmptyArray<ParsedLikeC4LangiumDocument>
+  }
+  | {
+    project: ProjectData
+    hash: null
+    docs?: never
+  }
+
 export interface LikeC4ModelBuilder extends Disposable {
   parseModel(
     projectId?: ProjectId | undefined,
-    cancelToken?: CancellationToken,
+    cancelToken?: Cancellation.CancellationToken,
   ): Promise<LikeC4Model<UnknownParsed> | null>
   unsafeSyncComputeModel(projectId: ProjectId): LikeC4Model<UnknownComputed>
   computeModel(
     projectId?: ProjectId | undefined,
-    cancelToken?: CancellationToken,
+    cancelToken?: Cancellation.CancellationToken,
   ): Promise<LikeC4Model<UnknownComputed>>
   onModelParsed(callback: ModelParsedListener): Disposable
   // rebuildProject(projectId?: c4.ProjectId | undefined): Promise<void>
   clearCache(): void
 }
 
+type Hashed<T> = { readonly hash: string; readonly value: T }
+
 export class DefaultLikeC4ModelBuilder extends ADisposable implements LikeC4ModelBuilder {
   private readonly projects: ProjectsManager
   private readonly parser: LikeC4ModelParser
   private readonly listeners: ModelParsedListener[] = []
   private readonly cache: ProjectModelCache
-  private readonly DocumentBuilder: DocumentBuilder
+  private readonly DocumentBuilder: LikeC4DocumentBuilder
   private readonly manualLayouts: LikeC4ManualLayouts
+  private readonly descriptionFiles: LikeC4DescriptionFiles
   private readonly mutex: WorkspaceLock
   private readonly lastSeen: LastSeenArtifacts
+  private readonly log: Logger
 
   constructor(protected services: LikeC4Services) {
     super()
+    this.log = mainLogger.getChild('builder')
     this.projects = services.shared.workspace.ProjectsManager
     this.parser = services.likec4.ModelParser
     this.DocumentBuilder = services.shared.workspace.DocumentBuilder
     this.mutex = services.shared.workspace.WorkspaceLock
     this.manualLayouts = services.shared.workspace.ManualLayouts
+    this.descriptionFiles = services.likec4.DescriptionFiles
     this.lastSeen = services.likec4.LastSeen
-    this.cache = new ProjectModelCache(services)
 
     this.onDispose(
-      this.cache,
+      this.cache = new ProjectModelCache(services),
       Disposable.create(() => {
         this.listeners.length = 0
       }),
@@ -151,6 +173,14 @@ export class DefaultLikeC4ModelBuilder extends ADisposable implements LikeC4Mode
       // Emit DidChangeModelNotification, that leads to incoming calls to computeModel
       this.manualLayouts.onManualLayoutUpdate(({ projectId }) => {
         this.notifyListeners(projectId)
+      }),
+      // A referenced description file changed. The build data of the project is already reset (see
+      // `ProjectModelCache`; the hash of the model data includes the content of the files), but the
+      // documents referencing the file have to be validated again: the validation reports a file that
+      // cannot be read, and the parser drops a reference that is not valid.
+      // Projects that import from it are reset as well (via buildData reset), and notified too
+      this.descriptionFiles.onDescriptionFileUpdate((params) => {
+        this.onDescriptionFileUpdate(params)
       }),
     )
 
@@ -171,97 +201,230 @@ export class DefaultLikeC4ModelBuilder extends ADisposable implements LikeC4Mode
         },
       ),
     )
-    builderLogger.debug`created`
+    this.log.debug`created`
+  }
+
+  private onDescriptionFileUpdate({ projectId, docs }: { projectId: c4.ProjectId; docs: URI[] }) {
+    this.mutex.write(async (token) => {
+      // Documents are reset inside the write lock, as any other state change
+      for (const uri of docs) {
+        const doc = this.services.shared.workspace.LangiumDocuments.getDocument(uri)
+        if (doc && doc.state >= DocumentState.Linked) {
+          this.DocumentBuilder.resetToState(doc, DocumentState.ComputedScopes)
+        }
+      }
+      // `update` rebuilds every document that is not validated: the ones reset above, and the ones
+      // left behind by a build this write has cancelled (`build` would skip the latter).
+      // It also validates them, with the same options as any other update
+      await this.DocumentBuilder.update([], [], token)
+    }).then(
+      () => {
+        for (const affected of [projectId, ...this.cache.importersOf(projectId)]) {
+          this.notifyListeners(affected)
+        }
+      },
+      error => {
+        this.log.warn('Failed to update document builder', error)
+      },
+    )
+  }
+
+  private documentHash(doc: ParsedLikeC4LangiumDocument): string | null {
+    const descriptionFilesHash = this.descriptionFiles.hashReferences(doc) ?? ''
+    return stringHash(doc.likec4Parser.hash + descriptionFilesHash)
+  }
+
+  private projectDocumentsCache(projectId: c4.ProjectId): ProjectDocumentsCache {
+    const project = this.projects.getProject(projectId)
+    const result: ProjectDocumentsCache = this.parser.documents(projectId).reduce(
+      (acc, doc) => {
+        if (acc === null) {
+          return {
+            project,
+            hash: stringHash(project.hash + this.documentHash(doc)),
+            docs: [doc],
+          }
+        }
+        acc.hash = stringHash(acc.hash + this.documentHash(doc))
+        acc.docs.push(doc)
+        return acc
+      },
+      null as null | Extract<ProjectDocumentsCache, { hash: string }>,
+    ) ?? {
+      project,
+      hash: null,
+    }
+    return result
   }
 
   /**
+   * STEP 1: Read model data from parsed documents
+   *
    * WARNING:
    * This method is internal and should to be called only when all documents are known to be parsed.
    * Otherwise, the model may be incomplete.
    *
    * To avoid circular dependencies, we do not resolve imports here.
    */
-  private unsafeSyncParseModelData(projectId: c4.ProjectId): BuildModelData | null {
-    return this.cache.parsedData(projectId, () => {
-      const logger = builderLogger.getChild(projectId)
-      try {
-        const project = this.projects.getProject(projectId)
-        const docs = this.documents(projectId)
-        if (docs.length === 0) {
-          logger.trace`unsafeSyncParseModelData: ${'skipped due to no documents'}`
+  private buildModelData(projectId: c4.ProjectId | ProjectDocumentsCache): Hashed<BuildModelData | null> | null {
+    // const logger ?= builderLogger.getChild(projectId)
+    const projectCache = typeof projectId === 'string' ? this.projectDocumentsCache(projectId) : projectId
+    return this.cache.buildModelData(
+      projectCache.project.id,
+      () => projectCache.hash === null ? null : projectCache,
+      ({ project, docs }) => {
+        try {
+          return buildModelData(this.services, project, docs)
+        } catch {
           return null
         }
-        return buildModelData(this.services, project, docs)
-      } catch (err) {
-        logger.warn(`unsafeSyncParseModelData failed for project ${projectId}`, { err })
-        return null
-      }
-    })
+      },
+    )
   }
 
   /**
+   * STEP 2: Parse model data and resolve imports
+   *
    * To avoid circular dependencies, first we parse all documents and then we join them.
    */
-  private unsafeSyncJoinedModelData(
-    projectId: c4.ProjectId,
-  ): c4.ParsedLikeC4ModelData | null {
-    return this.cache.parsedJoinedData(projectId, () => {
-      const logger = builderLogger.getChild(projectId)
-      const result = this.unsafeSyncParseModelData(projectId)
-      if (!result) {
-        return null
-      }
-      if (result.imports.size === 0) {
-        logger.trace(`unsafeSyncJoinedModelData: no imports`)
-        return result.data
-      }
+  private parseAndResolveImports(projectId: c4.ProjectId): Hashed<c4.ParsedLikeC4ModelData> | null {
+    const logger = this.log.getChild(projectId)
 
-      logger.trace(`unsafeSyncJoinedModelData: processing imports`)
-      const imports = [...result.imports.associations()].reduce((acc, [projectId, fqns]) => {
-        if (fqns.size === 0) {
-          return acc
+    return this.cache.parsedWithImports<
+      Hashed<{ data: c4.ParsedLikeC4ModelData; imports: c4.ParsedLikeC4ModelData['imports'] | null }>
+    >(
+      projectId,
+      () => {
+        const { hash, value } = this.buildModelData(projectId) ?? {}
+        if (!hash || !value) {
+          this.cache.setImports(projectId, [])
+          return null
         }
-        const anotherProject = this.unsafeSyncParseModelData(projectId)
-        if (anotherProject) {
-          const imported = values(anotherProject.data.elements).filter(element =>
-            isRequestedImportedElement(fqns, element)
-          )
-          if (hasAtLeast(imported, 1)) {
-            acc[projectId] = structuredClone(imported)
+        const importedProjects = [...value.imports.associations()]
+          .filter(([, fqns]) => fqns.size > 0)
+          .map(([importedProjectId]) => importedProjectId)
+        // Track dependencies, so that changes in imported projects invalidate this project
+        this.cache.setImports(projectId, importedProjects)
+        if (importedProjects.length === 0) {
+          return { hash, value: { data: value.data, imports: null } }
+        }
+
+        const imports = importedProjects.reduce((acc, projectId) => {
+          const fqns = value.imports.get(projectId)
+          if (!fqns || fqns.size === 0) {
+            return acc
           }
-        }
-        return acc
-      }, {} as c4.ParsedLikeC4ModelData['imports'])
-      return {
-        ...result.data,
-        imports,
-        views: withImportedScopedViewTitles(result.data.views, imports),
-      }
-    })
-  }
+          const anotherProject = this.buildModelData(projectId)?.value?.data
+          if (anotherProject) {
+            const imported = values(anotherProject.elements).filter(element =>
+              isRequestedImportedElement(fqns, element)
+            )
+            if (hasAtLeast(imported, 1)) {
+              acc[projectId] = imported
+            }
+          }
+          return acc
+        }, {} as c4.ParsedLikeC4ModelData['imports'])
 
-  public async parseModel(
-    projectId?: c4.ProjectId | undefined,
-    cancelToken?: CancellationToken,
-  ): Promise<LikeC4Model<UnknownParsed>> {
-    projectId = this.projects.ensureProjectId(projectId)
-    const logger = builderLogger.getChild(projectId)
-    const data = await this.mutex.read(async () => {
-      if (cancelToken?.isCancellationRequested) {
-        await interruptAndCheck(cancelToken)
-      }
-      return this.cache.parsedModel(projectId, () => {
-        return this.unsafeSyncJoinedModelData(projectId)
-      })
-    })
-    if (!data) {
-      logger.debug`parseModel: returning EMPTY`
-      return LikeC4Model.EMPTY.asParsed
-    }
-    return LikeC4Model.create(data)
+        if (isEmptyish(imports)) {
+          return { hash, value: { data: value.data, imports: null } }
+        }
+        return {
+          hash: stringHash(hash + objectHash(imports)),
+          value: { data: value.data, imports },
+        }
+      },
+      ({ value: { data, imports } }) => {
+        if (!imports) {
+          logger.trace(`unsafeSyncJoinedModelData: no imports`)
+          return data
+        }
+        return ({
+          ...data,
+          imports,
+          views: withImportedScopedViewTitles(data.views, imports),
+        })
+      },
+    )
   }
 
   /**
+   * STEP 3: Create LikeC4Model.Parsed from parsed data
+   *
+   * We need it for further computing
+   */
+  private unsafeSyncParsedModel(projectId: c4.ProjectId): Hashed<LikeC4Model.Parsed> | null {
+    return this.cache.parsedModel(
+      projectId,
+      () => this.parseAndResolveImports(projectId),
+      ({ value }) => LikeC4Model.create(value),
+    )
+  }
+
+  /**
+   * STEP 4: Compute ComputedLikeC4ModelData from parsed model
+   *
+   * At this step we need to know if there are manual layouts.
+   */
+  private unsafeSyncComputeData(
+    projectId: c4.ProjectId,
+    manualLayouts: ManualLayoutsSnapshot | null = null,
+  ): Hashed<c4.ComputedLikeC4ModelData> | null {
+    const logger = this.log.getChild(projectId)
+    return this.cache.computedData(
+      projectId,
+      () => {
+        const parsedModel = this.unsafeSyncParsedModel(projectId)
+        if (!parsedModel) {
+          return null
+        }
+        const { hash, value } = parsedModel
+        return {
+          hash: manualLayouts ? stringHash(hash + manualLayouts.hash) : hash,
+          parsedModel: value,
+          manualLayouts,
+        }
+      },
+      ({ manualLayouts, parsedModel }) => {
+        const t0 = performanceMark()
+        const views = [] as c4.ComputedView[]
+        for (const view of values(parsedModel.$data.views)) {
+          // Views scoped to an element added by a diff do not exist before the diff
+          const sanitized = withoutDiffOnlyReferences(view, parsedModel.$data)
+          if (!sanitized) {
+            continue
+          }
+          const result = computeView(sanitized, parsedModel)
+          if (!result.isSuccess) {
+            logger.warn(loggable(result.error))
+            continue
+          }
+          if (manualLayouts?.views[view.id]) {
+            Object.assign(
+              result.view,
+              // satisfies enforces that the object has the property
+              { hasManualLayout: true } satisfies Partial<c4.ComputedView>,
+            )
+          }
+          views.push(result.view)
+        }
+        assignNavigateTo(views)
+        logger.debug(`computeModel${manualLayouts ? ' with manual layouts' : ''}: {status} in ${t0.pretty}`, {
+          status: 'completed',
+        })
+        return {
+          ...parsedModel.$data,
+          manualLayouts: { ...manualLayouts?.views },
+          [_stage]: 'computed',
+          views: indexBy(views, prop('id')),
+        } as unknown as c4.ComputedLikeC4ModelData
+      },
+    )
+  }
+
+  /**
+   * STEP 5: Compute LikeC4Model<UnknownComputed> from computed data
+   *
    * WARNING:
    * This method is internal and should to be called only when all documents are known to be parsed.
    * Otherwise, the model may be incomplete.
@@ -270,55 +433,56 @@ export class DefaultLikeC4ModelBuilder extends ADisposable implements LikeC4Mode
    */
   public unsafeSyncComputeModel(
     projectId: c4.ProjectId,
-    manualLayouts?: ManualLayoutsSnapshot | null,
+    manualLayouts: ManualLayoutsSnapshot | null = null,
   ): LikeC4Model<UnknownComputed> {
-    const data = this.cache.computedModel(projectId, manualLayouts ?? null, () => {
-      const logger = builderLogger.getChild(projectId)
-      const parsedModelData = this.unsafeSyncJoinedModelData(projectId)
-      if (!parsedModelData) {
-        if (projectId !== ProjectsManager.DefaultProjectId) {
-          logger.warn`unsafeSyncComputeModel: returning EMPTY`
-        }
-        return null
-      }
-      logger.debug(`computeModel${manualLayouts ? ' with manual layouts' : ''}: {status}`, {
-        status: 'computing',
-      })
-      const t0 = performanceMark()
-      const parsedModel = LikeC4Model.create(parsedModelData)
-      const views = [] as c4.ComputedView[]
-      for (const view of values(parsedModelData.views)) {
-        const result = computeView(view, parsedModel)
-        if (!result.isSuccess) {
-          logger.warn(loggable(result.error))
-          continue
-        }
-        if (manualLayouts?.views[view.id]) {
-          Object.assign(
-            result.view,
-            // satisfies enforces that the object has the property
-            { hasManualLayout: true } satisfies Partial<c4.ComputedView>,
-          )
-        }
-        views.push(result.view)
-      }
-      assignNavigateTo(views)
-      logger.debug(`computeModel${manualLayouts ? ' with manual layouts' : ''}: {status} in ${t0.pretty}`, {
-        status: 'completed',
-      })
-      return {
-        ...parsedModelData,
-        manualLayouts: { ...manualLayouts?.views },
-        [_stage]: 'computed',
-        views: indexBy(views, prop('id')),
-      } as c4.ComputedLikeC4ModelData
-    })
-    if (!data) {
-      return LikeC4Model.EMPTY.asComputed
+    // Reset latest computed data/model if manual layouts changed
+    if (this.DocumentBuilder.currentPhase < DocumentState.Linked) {
+      this.log.warn('Method called before linking, it is WRONG')
     }
-    return this.lastSeen.rememberModel(
-      LikeC4Model.create(data),
+    this.cache.of(projectId).useManualLayouts(manualLayouts)
+    const computedModel = this.cache.computedModel(
+      projectId,
+      () => this.unsafeSyncComputeData(projectId, manualLayouts),
+      ({ value }) => LikeC4Model.create(value),
     )
+    if (computedModel) {
+      return this.lastSeen.rememberModel(
+        computedModel.value,
+      )
+    }
+    return LikeC4Model.EMPTY.asComputed
+  }
+
+  /**
+   * Returns parsed model of the project.
+   * Waits until DocumentBuilder reaches {@link DocumentState.Linked} state.
+   *
+   * WARNING:
+   * Do not await this method inside `DocumentBuilder.onBuildPhase` listeners
+   * for {@link DocumentState.Linked} or earlier states.
+   * Builder reaches the state only after all listeners are completed, this leads to a deadlock.
+   */
+  public async parseModel(
+    projectId?: c4.ProjectId | undefined,
+    cancelToken?: CancellationToken,
+  ): Promise<LikeC4Model<UnknownParsed>> {
+    cancelToken ??= CancellationToken.None
+    projectId = this.projects.ensureProjectId(projectId)
+    const logger = this.log.getChild(projectId)
+    if (this.DocumentBuilder.currentPhase < DocumentState.Linked) {
+      logger.trace`parseModel: waiting for linked`
+      await this.DocumentBuilder.waitUntil(DocumentState.Linked, cancelToken)
+      logger.trace`parseModel: linked`
+      await interruptAndCheck(cancelToken)
+    }
+    return await this.mutex.read(async () => {
+      const parsedModel = this.unsafeSyncParsedModel(projectId)
+      if (!parsedModel) {
+        logger.debug`parseModel: returning EMPTY`
+        return LikeC4Model.EMPTY.asParsed
+      }
+      return parsedModel.value
+    })
   }
 
   public async computeModel(
@@ -326,11 +490,15 @@ export class DefaultLikeC4ModelBuilder extends ADisposable implements LikeC4Mode
     cancelToken?: CancellationToken,
   ): Promise<LikeC4Model<UnknownComputed>> {
     projectId = this.projects.ensureProjectId(projectId)
-    const logger = builderLogger.getChild(projectId)
+    const logger = this.log.getChild(projectId)
+    const token = cancelToken ?? CancellationToken.None
+    if (this.DocumentBuilder.currentPhase < DocumentState.Linked) {
+      logger.trace`computeModel: waiting for linked`
+      await this.DocumentBuilder.waitUntil(DocumentState.Linked, token)
+      logger.trace`computeModel: linked`
+    }
     return await this.mutex.read(async () => {
-      if (cancelToken?.isCancellationRequested) {
-        await interruptAndCheck(cancelToken)
-      }
+      await interruptAndCheck(token)
       const project = this.projects.getProject(projectId)
       const manualLayouts = await this.manualLayouts.read(project)
       const result = this.unsafeSyncComputeModel(projectId, manualLayouts)
@@ -352,12 +520,8 @@ export class DefaultLikeC4ModelBuilder extends ADisposable implements LikeC4Mode
   }
 
   public clearCache(): void {
-    builderLogger.debug(`clear all caches`)
+    this.log.debug(`clear all caches`)
     this.cache.clear()
-  }
-
-  private documents(projectId: c4.ProjectId) {
-    return this.parser.documents(projectId).toArray()
   }
 
   private notifyListeners(docs: URI[]): void
@@ -385,39 +549,151 @@ export class DefaultLikeC4ModelBuilder extends ADisposable implements LikeC4Mode
         try {
           listener(projectId, docs)
         } catch (e) {
-          builderLogger.warn(loggable(e))
+          this.log.warn(loggable(e))
         }
       }
     }
   }
 }
+
 /**
- * Every key/value pair in this cache is scoped to the whole workspace.
- * If any document in the workspace is added, changed or deleted, the whole cache is evicted.
+ * Creates a cache with LRU eviction and optional reset callback.
+ * - `find(key, create)` returns cached value if hash matches, otherwise creates and caches new value
+ * - `reset()` clears the latest cache and calls the optional `onReset` callback
  */
-type CacheKey =
-  | 'parsed-data'
-  | 'parsed-joined-data'
-  | 'parsed-model'
-  | `computed-model`
-  | `computed-model-${string}`
-  | `uri-${string}`
+function getOrCreate<V>(params: {
+  logger: Logger
+  capacity?: number
+  onReset?: () => void
+}) {
+  const map = new LRUMap<string, Hashed<V>>(params.capacity ?? 50)
 
-class ProjectModelCache extends ContextCache<ProjectId | Project, CacheKey, unknown, ProjectId> {
-  constructor(services: LikeC4Services) {
-    super((project) => {
-      if (typeof project === 'string') {
-        return project
+  let latest: Hashed<V> | undefined | null
+
+  return {
+    reset: () => {
+      if (latest !== undefined) {
+        params.logger.trace('reset latest')
+        latest = undefined
       }
-      return project.id
-    })
+      params.onReset?.()
+    },
+    find: <K extends { hash: string }>(key: () => K | null, create: (key: K) => V): Hashed<V> | null => {
+      if (latest !== undefined) {
+        params.logger.trace('use latest')
+        return latest
+      }
+      const arg = key()
+      if (!arg) {
+        return latest = null
+      }
+      let cached = map.get(arg.hash)
+      if (!cached) {
+        params.logger.trace('cache miss, create {hash} (cache size: {size})', {
+          hash: arg.hash,
+          size: map.size + 1,
+        })
+        cached = { hash: arg.hash, value: create(arg) }
+        map.set(arg.hash, cached)
+      } else {
+        params.logger.trace('cache hit {hash} (cache size: {size})', {
+          hash: arg.hash,
+          size: map.size,
+        })
+      }
+      return latest = cached
+    },
+  }
+}
 
-    this.toDispose.push(
-      services.shared.workspace.DocumentBuilder.onDocumentPhase(DocumentState.Validated, (doc) => {
-        const pm = services.shared.workspace.ProjectsManager
-        const projectId = pm.ownerProjectId(doc)
-        this.clear(projectId)
+function createProjectCache(project: ProjectId, onBuildDataReset?: () => void) {
+  const logger = mainLogger.getChild(['builder', project])
+  const buildData = getOrCreate<BuildModelData | null>({
+    logger: logger.getChild('buildData'),
+    onReset: () => {
+      joinedData.reset()
+      onBuildDataReset?.()
+    },
+  })
+  const joinedData = getOrCreate<c4.ParsedLikeC4ModelData>({
+    logger: logger.getChild('joinedData'),
+    onReset: () => {
+      parsedModel.reset()
+      computedData.reset()
+    },
+  })
+  const parsedModel = getOrCreate<LikeC4Model.Parsed>({
+    logger: logger.getChild('parsedModel'),
+    onReset: () => {
+      computedData.reset()
+    },
+  })
+  const computedData = getOrCreate<c4.ComputedLikeC4ModelData>({
+    logger: logger.getChild('computedData'),
+    onReset: () => {
+      computedModel.reset()
+    },
+  })
+  const computedModel = getOrCreate<LikeC4Model.Computed>({
+    logger: logger.getChild('computedModel'),
+  })
+  // Hash of manual layouts used for the latest computed data
+  let manualLayoutsHash: string | null = null
+  return {
+    buildData,
+    joinedData,
+    computedData,
+    parsedModel,
+    computedModel,
+    /**
+     * Resets computed data (and model) if manual layouts differ from the ones used for the latest computed data
+     */
+    useManualLayouts: (manualLayouts: ManualLayoutsSnapshot | null) => {
+      const hash = manualLayouts?.hash ?? null
+      if (hash !== manualLayoutsHash) {
+        manualLayoutsHash = hash
+        computedData.reset()
+      }
+    },
+    reset: () => {
+      computedModel.reset()
+      computedData.reset()
+      parsedModel.reset()
+      joinedData.reset()
+      buildData.reset()
+    },
+  }
+}
+
+class ProjectModelCache extends SimpleCache<ProjectId, ReturnType<typeof createProjectCache>> {
+  constructor(services: LikeC4Services) {
+    super()
+    this.onDispose(
+      services.shared.workspace.DocumentBuilder.onDocumentPhase(DocumentState.Linked, async (doc) => {
+        const projectId = services.shared.workspace.ProjectsManager.ownerProjectId(doc)
+        this.of(projectId).buildData.reset()
       }),
+    )
+    this.onDispose(
+      services.likec4.DescriptionFiles.onDescriptionFileUpdate(({ projectId }) => {
+        this.of(projectId).buildData.reset()
+      }),
+    )
+    this.onDispose(
+      services.shared.workspace.ManualLayouts.onManualLayoutUpdate(({ projectId }) => {
+        this.of(projectId).computedData.reset()
+      }),
+    )
+
+    this.onDispose(
+      // Model could be built between Linked and Validated phases, from parser without validation results
+      services.likec4.ModelParser.onReparsedAfterValidation(({ doc }) => {
+        const projectId = services.shared.workspace.ProjectsManager.ownerProjectId(doc)
+        this.of(projectId).buildData.reset()
+      }),
+    )
+
+    this.onDispose(
       services.shared.workspace.DocumentBuilder.onUpdate((_changed, deleted) => {
         if (deleted.length > 0) { // react only on deleted documents
           const pm = services.shared.workspace.ProjectsManager
@@ -425,76 +701,126 @@ class ProjectModelCache extends ContextCache<ProjectId | Project, CacheKey, unkn
           if (!hasAtLeast(projects, 1)) {
             return
           }
-          builderLogger.trace`clear project caches for: ${projects} (on delete ${deleted.map(d => d.fsPath)})`
           for (const project of projects) {
-            this.clear(project)
+            // Resets importers as well (via buildData reset)
+            this.of(project).reset()
+            // Imports are recorded again on next joinedData computation
+            this.setImports(project, [])
           }
         }
       }),
     )
   }
 
-  parsedData<R>(project: ProjectId, provider: () => R): R {
-    const key = 'parsed-data'
-    const existing = this.get(project, key)
-    if (existing !== undefined) {
-      builderLogger.trace`cache hit project ${project} key: ${key}`
-      return existing as R
-    }
-    builderLogger.trace`cache miss project ${project} key: ${key}`
-    const result = provider()
-    if (result !== undefined) {
-      this.set(project, key, result)
-    }
-    return result
+  /**
+   * Reverse dependency graph: project -> projects that import from it
+   */
+  private readonly importedBy = new Map<ProjectId, Set<ProjectId>>()
+
+  public of(project: ProjectId) {
+    return this.get(project, () => createProjectCache(project, () => this.resetImportedBy(project)))
   }
 
-  parsedJoinedData<R>(project: ProjectId, provider: () => R): R {
-    const key = 'parsed-joined-data'
-    const existing = this.get(project, key)
-    if (existing !== undefined) {
-      builderLogger.trace`cache hit project ${project} key: ${key}`
-      return existing as R
+  /**
+   * Records projects the given project imports from (replaces previously recorded)
+   */
+  setImports(project: ProjectId, importedProjects: Iterable<ProjectId>): void {
+    for (const importers of this.importedBy.values()) {
+      importers.delete(project)
     }
-    builderLogger.trace`cache miss project ${project} key: ${key}`
-    const result = provider()
-    if (result !== undefined) {
-      this.set(project, key, result)
+    for (const imported of importedProjects) {
+      if (imported === project) {
+        continue
+      }
+      let importers = this.importedBy.get(imported)
+      if (!importers) {
+        importers = new Set()
+        this.importedBy.set(imported, importers)
+      }
+      importers.add(project)
     }
-    return result
   }
 
-  parsedModel<R>(project: ProjectId, compute: () => R): R {
-    const key = 'parsed-model'
-    const existing = this.get(project, key)
-    if (existing !== undefined) {
-      builderLogger.trace`cache hit project ${project} key: ${key}`
-      return existing as R
+  /**
+   * Projects that (transitively) import from the given project
+   */
+  public importersOf(project: ProjectId): ProjectId[] {
+    const visited = new Set<ProjectId>([project])
+    const queue = [project]
+    let next: ProjectId | undefined
+    while ((next = queue.pop())) {
+      for (const importer of this.importedBy.get(next) ?? []) {
+        if (!visited.has(importer)) {
+          visited.add(importer)
+          queue.push(importer)
+        }
+      }
     }
-    builderLogger.trace`cache miss project ${project} key: ${key}`
-    const result = compute()
-    if (result !== undefined) {
-      this.set(project, key, result)
-    }
-    return result
+    visited.delete(project)
+    return [...visited]
   }
 
-  computedModel<R>(
+  /**
+   * Resets joined data of projects that (transitively) import from the given project
+   */
+  private resetImportedBy(project: ProjectId): void {
+    const visited = new Set<ProjectId>([project])
+    const queue = [project]
+    let next: ProjectId | undefined
+    while ((next = queue.pop())) {
+      for (const importer of this.importedBy.get(next) ?? []) {
+        if (visited.has(importer)) {
+          continue
+        }
+        visited.add(importer)
+        queue.push(importer)
+        this.of(importer).joinedData.reset()
+      }
+    }
+  }
+
+  override clear(): void {
+    this.importedBy.clear()
+    super.clear()
+  }
+
+  buildModelData<R extends { hash: string }>(
     project: ProjectId,
-    manualLayouts: ManualLayoutsSnapshot | null,
-    compute: () => R,
-  ): R {
-    const cacheKey: CacheKey = manualLayouts ? `computed-model-${manualLayouts.hash}` : 'computed-model'
-    const existing = this.get(project, cacheKey)
-    if (existing !== undefined) {
-      builderLogger.trace`cache hit project ${project} key ${cacheKey}`
-      return existing as R
-    }
-    builderLogger.trace`cache miss project ${project} key ${cacheKey}`
-    const result = compute()
-    if (result !== undefined) {
-      this.set(project, cacheKey, result)
-    }
-    return result
+    gethash: () => R | null,
+    create: (arg: R) => BuildModelData | null,
+  ): Hashed<BuildModelData | null> | null {
+    return this.of(project).buildData.find(gethash, create)
+  }
+
+  parsedWithImports<R extends { hash: string }>(
+    project: ProjectId,
+    hash: () => R | null,
+    create: (arg: R) => c4.ParsedLikeC4ModelData,
+  ): Hashed<c4.ParsedLikeC4ModelData> | null {
+    return this.of(project).joinedData.find(hash, create)
+  }
+
+  parsedModel<R extends { hash: string }>(
+    project: ProjectId,
+    hash: () => R | null,
+    create: (arg: R) => LikeC4Model.Parsed,
+  ): Hashed<LikeC4Model.Parsed> | null {
+    return this.of(project).parsedModel.find(hash, create)
+  }
+
+  computedData<R extends { hash: string }>(
+    project: ProjectId,
+    hash: () => R | null,
+    create: (arg: R) => c4.ComputedLikeC4ModelData,
+  ): Hashed<c4.ComputedLikeC4ModelData> | null {
+    return this.of(project).computedData.find(hash, create)
+  }
+
+  computedModel<R extends { hash: string }>(
+    project: ProjectId,
+    hash: () => R | null,
+    create: (arg: R) => LikeC4Model.Computed,
+  ): Hashed<LikeC4Model.Computed> | null {
+    return this.of(project).computedModel.find(hash, create)
   }
 }

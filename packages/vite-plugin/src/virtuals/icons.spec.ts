@@ -2,9 +2,10 @@
 //
 // Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 
-import { describe, expect, it } from 'vitest'
+import { createContext, runInContext } from 'node:vm'
+import { describe, expect, it, vi } from 'vitest'
 import { hardenJsonStringLiteralForEmbeddedScript } from './hardenJsonStringLiteralForEmbeddedScript'
-import { generateIconRendererCode } from './icons'
+import { generateIconRendererCode, iconsModule } from './icons'
 
 const jsStringLiteral = (value: string) => hardenJsonStringLiteralForEmbeddedScript(JSON.stringify(value))
 
@@ -73,6 +74,8 @@ describe('generateIconRendererCode', () => {
         index: {
           nodes: [{
             icon: 'bootstrap:file-earmark-code',
+          }, {
+            icon: 'md:home',
           }],
         },
       },
@@ -91,9 +94,11 @@ describe('generateIconRendererCode', () => {
     expect(code).toContain(
       `import Icon00 from ${jsStringLiteral('likec4:icon-bundle/bootstrap/file-earmark-code.jsx')}`,
     )
-    expect(code).toContain(`import Icon01 from ${jsStringLiteral('likec4:icon-bundle/tech/react.jsx')}`)
+    expect(code).toContain(`import Icon01 from ${jsStringLiteral('likec4:icon-bundle/md/home.jsx')}`)
+    expect(code).toContain(`import Icon02 from ${jsStringLiteral('likec4:icon-bundle/tech/react.jsx')}`)
     expect(code).toContain(`${jsStringLiteral('bootstrap:file-earmark-code')}: Icon00`)
-    expect(code).toContain(`${jsStringLiteral('tech:react')}: Icon01`)
+    expect(code).toContain(`${jsStringLiteral('md:home')}: Icon01`)
+    expect(code).toContain(`${jsStringLiteral('tech:react')}: Icon02`)
   })
 
   it('ignores unsupported non-local icon references instead of emitting invalid bundle imports', () => {
@@ -193,5 +198,45 @@ describe('generateIconRendererCode', () => {
     expect(code).toContain('/currentcolor/i.test(raw)')
     expect(code).toContain('backgroundColor: \'currentColor\'')
     expect(code).not.toContain('dangerouslySetInnerHTML')
+  })
+})
+
+describe('iconsModule', () => {
+  /**
+   * Evaluates the generated registry with stubbed React and dynamic imports of project icons
+   */
+  async function evaluateRegistry(projectIcons: Record<string, unknown>) {
+    type LoadOptions = Parameters<typeof iconsModule.load>[0]
+    const result = await iconsModule.load.call(
+      {} as ThisParameterType<typeof iconsModule.load>,
+      {
+        projects: Object.keys(projectIcons).map(id => ({ id })),
+        logger: { warn: vi.fn<(msg: string) => void>() },
+      } as unknown as LoadOptions,
+    )
+    const source = result.code
+      .replace(/^import .*$/gm, '')
+      .replace(/^export /gm, '')
+      .replaceAll('import.meta.hot', 'undefined')
+      .replace(/import\(("[^"]+")\)/g, '__import($1)')
+    const context = createContext({
+      lazy: () => null,
+      Suspense: null,
+      jsx: () => null,
+      __import: async (specifier: string) => ({
+        IconRenderer: projectIcons[specifier.replace('likec4:icons/', '')],
+      }),
+      console,
+    })
+    return runInContext(`${source}\n;({ loadProjectIcons })`, context) as {
+      loadProjectIcons: (projectId: string) => Promise<unknown>
+    }
+  }
+
+  it('loads the icon renderer of the project', async () => {
+    const IconRenderer = () => null
+    const { loadProjectIcons } = await evaluateRegistry({ a: () => null, b: IconRenderer })
+
+    await expect(loadProjectIcons('b')).resolves.toBe(IconRenderer)
   })
 })

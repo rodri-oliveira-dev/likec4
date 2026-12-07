@@ -1,4 +1,6 @@
 import type * as c4 from '@likec4/core'
+import type { LikeC4Services } from '../../module'
+import type { Project } from '../../workspace/ProjectsManager'
 import {
   type MarkdownOrString,
   exact,
@@ -7,7 +9,7 @@ import {
   nonexhaustive,
   nonNullable,
 } from '@likec4/core'
-import { type AstNode, type Reference, GrammarUtils, isAstNode, UriUtils } from 'langium'
+import { type AstNode, type Reference, GrammarUtils, isAstNode, isNamed, UriUtils } from 'langium'
 import {
   filter,
   findLast,
@@ -27,23 +29,25 @@ import {
 import { dedent } from 'strip-indent'
 import { hasLeadingSlash, hasProtocol, isRelative, joinRelativeURL, joinURL } from 'ufo'
 import {
+  type DescriptionFileRef,
   type ParsedElementStyle,
   type ParsedLikeC4LangiumDocument,
   ast,
+  calcValidationHash,
   parseAstIconPositionValue,
   parseAstOpacityProperty,
   parseAstPercent,
   parseAstSizeValue,
   parseAstSizingValue,
   parseMarkdownAsString,
+  resolveDescriptionFile,
   toColor,
 } from '../../ast'
+import { isBundledIcon } from '../../generated/icons'
 import { serverLogger } from '../../logger'
-import type { LikeC4Services } from '../../module'
 import { projectIdFrom } from '../../utils'
 import { readStrictFqn } from '../../utils/elementRef'
-import { type IsValidFn, checksFromDiagnostics } from '../../validation'
-import type { Project } from '../../workspace/ProjectsManager'
+import { type IsInvalidFn, type IsValidFn, checksFromDiagnostics } from '../../validation'
 
 const logger = serverLogger.getChild('parser')
 
@@ -188,24 +192,46 @@ type ParserLevel =
   | 'globals'
   | 'imports'
   | 'specification'
+  | 'diff'
 
 export class BaseParser {
   isValid: IsValidFn
+  isInvalid: IsInvalidFn
 
   /** Full URI of the document */
   docUri: string
   /** Path of the document relative to the project root */
   docPathInProject: string
 
+  hash: string
+  validationHash: string
+
   constructor(
-    public readonly services: LikeC4Services,
-    public readonly doc: ParsedLikeC4LangiumDocument,
-    public readonly project: Project,
+    public services: LikeC4Services,
+    public doc: ParsedLikeC4LangiumDocument,
+    public project: Project,
   ) {
-    // do nothing
-    this.isValid = checksFromDiagnostics(doc).isValid
+    this.validationHash = calcValidationHash(doc)
+    this.hash = ''
+    const checks = checksFromDiagnostics(doc)
+    this.isValid = checks.isValid
+    this.isInvalid = checks.isInvalid
     this.docUri = doc.uri.toString()
     this.docPathInProject = UriUtils.relative(project.folderUri, doc.uri)
+  }
+
+  dispose(): void {
+    try {
+      // Clear all references to allow garbage collection
+      delete (this.doc as any).likec4Parser
+      this.services = undefined as any
+      this.doc = undefined as any
+      this.project = undefined as any
+      this.isValid = undefined as any
+      this.isInvalid = undefined as any
+    } catch (e) {
+      console.error('Error disposing parser', e)
+    }
   }
 
   logError(
@@ -221,7 +247,7 @@ export class BaseParser {
         : String(error)
 
     if (isAstNode(astNode)) {
-      let name = this.services.references.NameProvider.getName(astNode)
+      let name = isNamed(astNode) ? astNode.name : undefined
       if (name) {
         name = `"${name}" (${astNode.$type})`
       } else {
@@ -376,6 +402,62 @@ export class BaseParser {
     return isEmpty(data) ? undefined : data
   }
 
+  /**
+   * The `descriptionFile` of a body, in the shape {@link parseBaseProps} expects.
+   *
+   * The property is a rule of its own - its value is a path, not markdown - so the parser picks it up
+   * beside the string properties.
+   */
+  descriptionFileProp<T extends ReadonlyArray<unknown | ast.DescriptionFileProperty>>(
+    props: T | undefined,
+  ): ast.DescriptionFileProperty | undefined {
+    if (!props) {
+      return undefined
+    }
+    return props.filter(ast.isDescriptionFileProperty).at(-1)
+  }
+
+  /**
+   * The file a body references with `descriptionFile`, resolved.
+   *
+   * The value is a path, resolved against the folder of the document (see `resolveDescriptionFile`).
+   * `uri` is null when the value does not name a file (another scheme): the validation reports why,
+   * and nothing is read for it.
+   *
+   * The reference is recorded on the document, so `LikeC4DescriptionFiles` knows the files to follow.
+   * A parsed entity holds only the reference: the content is taken when the model is built.
+   */
+  parseDescriptionFile(
+    container:
+      | ast.DescriptionFileProperty
+      | ast.DescriptionFileProperty['$container']
+      | undefined,
+  ): { descriptionFile?: DescriptionFileRef } {
+    if (!container) {
+      return {}
+    }
+    let prop: ast.DescriptionFileProperty | undefined
+    if (ast.isDescriptionFileProperty(container)) {
+      prop = container
+    } else {
+      prop = this.descriptionFileProp(container.props)
+    }
+    if (!prop || !prop.value) {
+      return {}
+    }
+    const ref: DescriptionFileRef = {
+      value: prop.value,
+      uri: resolveDescriptionFile(prop, this.doc)?.toString() ?? null,
+    }
+    // we track the file even if it is invalid
+    // we need to track it to be able to re-read it when building the model
+    if (ref.uri) {
+      this.doc.c4DescriptionFiles.add(ref.uri)
+    }
+    // but we only return it if it is valid
+    return this.isValid(prop) ? { descriptionFile: ref } : {}
+  }
+
   parseMarkdownOrString(markdownOrString: ast.MarkdownOrString | undefined): c4.MarkdownOrString | undefined {
     if (ast.isMarkdownOrString(markdownOrString)) {
       return removeIndent(markdownOrString)
@@ -439,8 +521,8 @@ export class BaseParser {
     const { libicon, value } = prop
     switch (true) {
       case !!libicon: {
-        const name = libicon.ref?.name
-        if (!name) {
+        const name = libicon.$refText
+        if (!isBundledIcon(name)) {
           this.logError(`Library icon ${libicon.$refText} is not a valid library icon`, prop)
           return undefined
         }

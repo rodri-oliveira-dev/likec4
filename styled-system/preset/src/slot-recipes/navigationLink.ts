@@ -1,5 +1,4 @@
 import { defineSlotRecipe } from '@pandacss/dev'
-import { mantine } from '../generated.ts'
 
 export const navigationLink = defineSlotRecipe({
   className: 'likec4-navlink',
@@ -27,7 +26,7 @@ export const navigationLink = defineSlotRecipe({
     section: {
       '&:where([data-position="left"])': {
         marginInlineEnd: 'xxs',
-        // alignSelf: 'flex-start',
+        alignSelf: 'baseline',
       },
     },
     label: {

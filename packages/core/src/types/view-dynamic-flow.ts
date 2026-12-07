@@ -1,6 +1,9 @@
+import type { IsEqual, Simplify } from 'type-fest'
+import type { IsAnyOrNever, IterableContainer } from './_common'
+import type { LayoutedDynamicView } from './view-layouted'
+import type { AnyStep } from './view-parsed.dynamic'
 import {
   filter,
-  find,
   firstBy,
   isArray,
   isBoolean,
@@ -10,7 +13,6 @@ import {
   pipe,
   purry,
 } from 'remeda'
-import type { IsEqual, SetRequired, Simplify } from 'type-fest'
 import {
   compareNaturalHierarchically,
   DefaultWeakMap,
@@ -18,13 +20,9 @@ import {
   isString,
   nonNullable,
 } from '../utils'
-import type { IsAnyOrNever, IterableContainer } from './_common'
 import * as scalar from './scalar'
 import { isStepPath } from './scalar'
 import { type ProcessedDynamicView, isDynamicViewWithFlow } from './view'
-import type { ComputedDeploymentView, ComputedDynamicView } from './view-computed'
-import type { LayoutedDynamicView } from './view-layouted'
-import type { AnyStep } from './view-parsed.dynamic'
 
 type WithFlowBase<Dict extends {}> = {
   [T in keyof Dict]: Simplify<
@@ -554,7 +552,8 @@ export function walkthroughFlow(
   ]
 ) {
   if (args.length === 1) {
-    return (view: ProcessedDynamicView<any>) => walkthroughFlow(view, args[0])
+    const callback = args[0]
+    return (view: ProcessedDynamicView<any>) => walkthroughFlow(view, callback)
   }
   const [view, callback] = args
   if (!isDynamicViewWithFlow(view)) {

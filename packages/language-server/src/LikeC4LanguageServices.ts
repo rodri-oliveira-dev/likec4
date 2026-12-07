@@ -1,4 +1,12 @@
 import type { LikeC4ProjectConfig } from '@likec4/config'
+import type { CancellationToken } from 'vscode-jsonrpc'
+import type { Diagnostic, FormattingOptions, Range } from 'vscode-languageserver-types'
+import type { LikeC4ModelBuilder } from './model'
+import type { LikeC4ModelChanges } from './model-change/ModelChanges'
+import type { LikeC4ModelDiffs, LikeC4RemovalImpact } from './model-diff'
+import type { LikeC4Services } from './module'
+import type { Locate } from './protocol'
+import type { LikeC4Views } from './views/LikeC4Views'
 import {
   type LayoutedView,
   type NonEmptyArray,
@@ -11,17 +19,10 @@ import { type LayoutedProjectsView, computeProjectsView } from '@likec4/core/com
 import { LikeC4Model } from '@likec4/core/model'
 import { loggable } from '@likec4/log'
 import { TextDocument, URI } from 'langium'
-import { entries, filter, flatMap, hasAtLeast, indexBy, map, pipe, prop } from 'remeda'
-import type { CancellationToken } from 'vscode-jsonrpc'
-import type { Diagnostic, FormattingOptions, Range } from 'vscode-languageserver-types'
+import { filter, flatMap, hasAtLeast, indexBy, map, pipe, prop } from 'remeda'
 import { DiagnosticSeverity } from 'vscode-languageserver-types'
 import { type LikeC4LangiumDocument, isLikeC4LangiumDocument } from './ast'
 import { logger as mainLogger } from './logger'
-import type { LikeC4ModelBuilder } from './model'
-import type { LikeC4ModelChanges } from './model-change/ModelChanges'
-import type { LikeC4Services } from './module'
-import type { Locate } from './protocol'
-import type { LikeC4Views } from './views/LikeC4Views'
 import { type LikeC4WorkspaceManager, ProjectsManager } from './workspace'
 
 const logger = mainLogger.getChild('LanguageServices')
@@ -51,6 +52,14 @@ export interface LikeC4LanguageServices {
   readonly workspacePath: string
   readonly projectsManager: ProjectsManager
   readonly editor: LikeC4ModelChanges
+  /**
+   * Model diffs: list diffs and compare views
+   */
+  readonly modelDiffs: LikeC4ModelDiffs
+  /**
+   * Safe delete dry run: what removing an element takes with it
+   */
+  readonly removalImpact: LikeC4RemovalImpact
 
   /**
    * Returns all projects with relevant documents
@@ -87,18 +96,47 @@ export interface LikeC4LanguageServices {
   computedModel(project?: ProjectId | undefined, cancelToken?: CancellationToken): Promise<LikeC4Model<UnknownComputed>>
 
   /**
-   * Returns {@link LikeC4Model} of the specified project, with layouted views {@link LayoutedView}
-   * Ready for rendering. Applies manual layouts if available.
+   * Returns {@link LikeC4Model} of the specified project, with layouted views {@link LayoutedView}.
+   * This is the primary way to get a model ready for rendering.
+   *
+   * Manual layouts are **not applied** to the model data:
+   * - `$data.views` always contains the latest auto-layouted views (Graphviz)
+   * - `$data.manualLayouts` contains manual layout snapshots (from `.likec4/*.likec4.snap`) as is
+   *
+   * Manual layouts are applied by the view model, on access:
+   * - `model.view(id).$layouted` - view with manual layout applied (if any), use it for rendering
+   * - `model.view(id).$view` - latest auto-layouted view, with drifts from manual layout (if any)
+   * - `model.view(id).$manual` - view with manual layout applied, or `null` if there is no manual layout
+   *
+   * Keeping them separate allows consumers to switch between auto and manual layouts and to detect layout drifts.
+   * It also means that serialized `$data` (e.g. inlined into a bundle) is enough:
+   * manual layouts are applied again after `LikeC4Model.create($data)`.
+   * Do not read positions from `$data.views` directly, these are auto-layouted.
    *
    * If no {@link project} is specified, returns for default project
+   *
+   * @example
+   * ```ts
+   * const model = await languageServices.layoutedModel()
+   * const view = model.view('index').$layouted // ready for rendering, with manual layout applied
+   * ```
    */
   layoutedModel(project?: ProjectId | undefined, cancelToken?: CancellationToken): Promise<LikeC4Model<UnknownLayouted>>
 
   /**
-   * Returns diagrams (i.e. layouted views {@link LayoutedView}) for the specified project
-   * Applies manual layouts if available.
+   * Returns diagrams (i.e. layouted views {@link LayoutedView}) for the specified project,
+   * with manual layouts applied (if any).
+   *
+   * Equivalent to `[...layoutedModel.views()].map(v => v.$layouted)`,
+   * but loses the auto-layouted version of views and the model itself.
    *
    * If no {@link project} is specified, returns diagrams for default project
+   *
+   * @deprecated Use {@link layoutedModel} and `$layouted` of its views instead:
+   * ```ts
+   * const model = await languageServices.layoutedModel(project)
+   * const diagrams = [...model.views()].map(v => v.$layouted)
+   * ```
    */
   diagrams(project?: ProjectId | undefined, cancelToken?: CancellationToken): Promise<LayoutedView[]>
 
@@ -181,6 +219,14 @@ export class DefaultLikeC4LanguageServices implements LikeC4LanguageServices {
     return this.services.likec4.Views
   }
 
+  get modelDiffs(): LikeC4ModelDiffs {
+    return this.services.likec4.ModelDiffs
+  }
+
+  get removalImpact(): LikeC4RemovalImpact {
+    return this.services.likec4.RemovalImpact
+  }
+
   get workspaceUri(): URI {
     try {
       return this.workspaceManager.workspaceUri
@@ -195,32 +241,41 @@ export class DefaultLikeC4LanguageServices implements LikeC4LanguageServices {
     return this.workspaceUri.fsPath
   }
 
+  /**
+   * Returns projects that have documents, own or included, default project first.
+   * Falls back to the default project if there are no documents.
+   */
   projects(): NonEmptyArray<LikeC4ProjectData> {
     const projectsManager = this.services.shared.workspace.ProjectsManager
-    const projectsWithDocs = pipe(
-      this.services.shared.workspace.LangiumDocuments.groupedByProject(),
-      entries(),
-      map(([projectId, docs]) => {
-        const id = projectId as ProjectId
-        const { folderUri, config } = projectsManager.getProject(id)
-        return {
-          id,
-          folder: folderUri,
-          path: this.workspaceManager.relativePath(folderUri),
-          title: config.title ?? config.name,
-          documents: map(docs, prop('uri')),
-          config,
-        }
-      }),
-    )
-    // if there are multiple projects and default project is set, ensure it is first
-    if (hasAtLeast(projectsWithDocs, 2) && projectsManager.defaultProjectId) {
-      const idx = projectsWithDocs.findIndex(p => p.id === projectsManager.defaultProjectId)
-      if (idx > 0) {
-        const [defaultProject] = projectsWithDocs.splice(idx, 1)
-        return [defaultProject!, ...projectsWithDocs]
+    const langiumDocuments = this.services.shared.workspace.LangiumDocuments
+    // Documents grouped by owner project
+    const ownedDocuments = langiumDocuments.groupedByProject()
+    // Lazily evaluated, only needed for projects with include paths
+    let userDocuments: LikeC4LangiumDocument[] | undefined
+
+    const projectsWithDocs = [] as LikeC4ProjectData[]
+    for (const id of projectsManager.all) {
+      const { folderUri, config, includePaths } = projectsManager.getProject(id)
+      let docs: ReadonlyArray<LikeC4LangiumDocument>
+      if (includePaths) {
+        // Included documents are owned by another project,
+        // check each document without re-assigning its project
+        userDocuments ??= langiumDocuments.userDocuments.toArray()
+        docs = userDocuments.filter(doc => projectsManager.isIncluded(id, doc))
+      } else {
+        docs = ownedDocuments[id] ?? []
       }
-      return projectsWithDocs
+      if (docs.length === 0) {
+        continue
+      }
+      projectsWithDocs.push({
+        id,
+        folder: folderUri,
+        path: this.workspaceManager.relativePath(folderUri),
+        title: config.title ?? config.name,
+        documents: map(docs, prop('uri')),
+        config,
+      })
     }
     if (hasAtLeast(projectsWithDocs, 1)) {
       return projectsWithDocs
@@ -336,7 +391,11 @@ export class DefaultLikeC4LanguageServices implements LikeC4LanguageServices {
   locate(params: Locate.Params): Locate.Res {
     switch (true) {
       case 'element' in params:
-        return this.services.likec4.ModelLocator.locateElement(params.element, params.projectId as ProjectId)
+        return this.services.likec4.ModelLocator.locateElement(
+          params.element,
+          params.projectId as ProjectId,
+          params.property,
+        )
       case 'relation' in params:
         return this.services.likec4.ModelLocator.locateRelation(params.relation, params.projectId as ProjectId)
       case 'view' in params:
@@ -345,6 +404,7 @@ export class DefaultLikeC4LanguageServices implements LikeC4LanguageServices {
         return this.services.likec4.ModelLocator.locateDeploymentElement(
           params.deployment,
           params.projectId as ProjectId,
+          params.property,
         )
       default:
         nonexhaustive(params)
@@ -447,10 +507,16 @@ export class DefaultLikeC4LanguageServices implements LikeC4LanguageServices {
       this.services.likec4.ModelParser.dispose()
       this.services.likec4.ModelBuilder.dispose()
       this.services.likec4.Views.dispose()
+      this.services.likec4.DescriptionFiles.dispose()
       this.services.likec4.LastSeen.dispose()
       this.services.Rpc.dispose()
       this.services.shared.workspace.ManualLayouts.dispose()
       this.services.shared.workspace.ProjectsManager.dispose()
+      await this.services.shared.workspace.Unstorage.dispose()
+    } catch (e) {
+      logger.error(loggable(e))
+    }
+    try {
       await this.services.shared.workspace.FileSystemWatcher.dispose()
     } catch (e) {
       logger.error(loggable(e))

@@ -1,5 +1,6 @@
-import { Handle, Position } from '@xyflow/react'
 import type { BaseNodePropsWithData } from '../../../base'
+import type { RelationshipsBrowserTypes } from '../_types'
+import { Handle, Position } from '@xyflow/react'
 import {
   type ElementTagsProps,
   CompoundDetailsButton,
@@ -14,7 +15,6 @@ import {
 import { useEnabledFeatures } from '../../../context/DiagramFeatures'
 import { useCallbackRef } from '../../../hooks'
 import { useDiagram } from '../../../hooks/useDiagram'
-import type { RelationshipsBrowserTypes } from '../_types'
 import { ElementActions } from './ElementActions'
 
 function ElementTags(props: ElementTagsProps) {
@@ -40,7 +40,7 @@ const ElementDetailsButtonWithHandler = (
       {...props}
       onClick={e => {
         e.stopPropagation()
-        diagram.openElementDetails(props.data.fqn)
+        diagram.openNodeDetails({ type: 'element', element: props.data.fqn })
       }}
     />
   )
@@ -69,7 +69,7 @@ export function CompoundNode(props: RelationshipsBrowserTypes.NodeProps<'compoun
         {...props}
         onClick={e => {
           e.stopPropagation()
-          diagram.openElementDetails(props.data.fqn)
+          diagram.openNodeDetails({ type: 'element', element: props.data.fqn })
         }} />
       <CompoundPorts {...props} />
     </CompoundNodeContainer>

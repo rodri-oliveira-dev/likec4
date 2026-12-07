@@ -6,6 +6,12 @@
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
 import type * as c4 from '@likec4/core'
+import type {
+  ParsedAstView,
+  ParsedLikeC4LangiumDocument,
+} from '../../ast'
+import type { LikeC4Services } from '../../module'
+import type { Project } from '../../workspace/ProjectsManager'
 import {
   type MultiMap,
   type ViewId,
@@ -40,14 +46,10 @@ import {
   reduce,
   unique,
 } from 'remeda'
-import type {
-  ParsedAstView,
-  ParsedLikeC4LangiumDocument,
-} from '../../ast'
 import { logger } from '../../logger'
-import type { LikeC4Services } from '../../module'
-import type { Project } from '../../workspace/ProjectsManager'
 import { relationFingerprint } from '../relationFingerprint'
+import { buildDiffs } from './buildDiffs'
+import { createDescriptionFileResolver } from './descriptionFileResolver'
 import { MergedExtends } from './MergedExtends'
 import { MergedSpecification } from './MergedSpecification'
 
@@ -68,8 +70,11 @@ export function buildModelData(
   project: Project,
   docs: ReadonlyArray<ParsedLikeC4LangiumDocument>,
 ): BuildModelData {
+  const descriptionFileResolver = createDescriptionFileResolver(services)
   const c4Specification = new MergedSpecification(docs, {
     inferTechFromIcon: project.config.inferTechnologyFromIcon ?? true,
+    // The files are read on demand, and stay cached until they change (see `LikeC4DescriptionFiles`)
+    descriptionFile: descriptionFileResolver,
   })
 
   if (c4Specification.projectId === project.id) {
@@ -264,11 +269,14 @@ export function buildModelData(
         id,
         title,
         description,
-        // ignore this property
+        descriptionFile,
+        // ignore these properties
         astPath: _ignore,
         // model should include discriminant __
         ...model
       } = parsedAstView
+
+      description = descriptionFileResolver(descriptionFile) ?? description
 
       if (parsedAstView[_type] === 'element' && isNullish(title) && 'viewOf' in parsedAstView) {
         title = elements[parsedAstView.viewOf]?.title ?? null
@@ -372,10 +380,29 @@ export function buildModelData(
   // Element titles may still carry an escaped `\/` (kept around so the implicit-view
   // title built above isn't split into extra folders) - resolve it to a plain `/` now
   // that every consumer of `elements[fqn].title` has run.
-  const elementsForOutput = mapValues(
+  const unescapeTitle = (el: c4.Element): c4.Element =>
+    el.title.includes('\\/') ? { ...el, title: el.title.replaceAll('\\/', '/') } : el
+  const elementsForOutput = mapValues(elements, unescapeTitle)
+
+  const diffs = buildDiffs({
+    docs,
+    toModelElement: el => {
+      const element = c4Specification.toModelElement(el)
+      return element && unescapeTitle(element)
+    },
+    toModelRelation: c4Specification.toModelRelation,
     elements,
-    el => el.title.includes('\\/') ? { ...el, title: el.title.replaceAll('\\/', '/') } : el,
-  )
+    relations,
+    existingViewIds: new Set(parsedViews.map(view => view.id)),
+    toModelView: (view, docUri) => {
+      const doc = docs.find(candidate => candidate.uri.toString() === docUri)
+      if (!doc) {
+        return null
+      }
+      const modelView = toC4View(doc)(view)
+      return modelView[_type] === 'dynamic' ? modelView : null
+    },
+  })
 
   return {
     data: {
@@ -393,11 +420,7 @@ export function buildModelData(
       specification: {
         tags: c4Specification.tags,
         elements: c4Specification.specs.elements,
-        relationships: mapValues(c4Specification.specs.relationships, ({ notation, technology, ...style }) => ({
-          ...(notation && { notation }),
-          ...(technology && { technology }),
-          style,
-        })),
+        relationships: c4Specification.specs.relationships,
         deployments: c4Specification.specs.deployments,
         ...(metadataKeys.size > 0 && { metadataKeys: [...metadataKeys].sort(compareNatural) }),
         customColors,
@@ -411,6 +434,7 @@ export function buildModelData(
         relations: deploymentRelations,
       },
       imports: {},
+      ...(diffs && { diffs }),
     },
     imports: c4Specification.imports,
   }

@@ -3,9 +3,9 @@ import type {
   LikeC4Styles as LikeC4StylesLib,
   ThemeColorValues,
 } from '@likec4/core'
+import type { JSX } from 'react/jsx-runtime'
 import { useMantineStyleNonce } from '@mantine/core'
 import { memo, useMemo } from 'react'
-import type { JSX } from 'react/jsx-runtime'
 import { entries, join, map, pipe } from 'remeda'
 import { MAX_COMPOUND_DEPTH } from './base/const'
 import { useLikeC4Styles } from './hooks/useLikeC4Styles'
@@ -98,7 +98,8 @@ export function LikeC4Styles({ rootSelector }: LikeC4StylesProps): JSX.Element {
     <MemoizedStyle
       id={$styles.fingerprint}
       nonce={nonce}
-      colorsStyles={colorsStyles} />
+      colorsStyles={colorsStyles}
+      customCss={$styles.customCssContent} />
   )
 }
 
@@ -109,14 +110,26 @@ const MemoizedStyle = memo<{
   id: string
   nonce: string | undefined
   colorsStyles: string
+  customCss: string
 }>((
-  { id, nonce, colorsStyles },
+  { id, nonce, colorsStyles, customCss },
 ) => (
-  <style
-    type="text/css"
-    data-likec4-colors={id}
-    nonce={nonce || undefined}>
-    {colorsStyles}
-  </style>
+  <>
+    <style
+      type="text/css"
+      data-likec4-colors={id}
+      nonce={nonce || undefined}>
+      {colorsStyles}
+    </style>
+    {/* A separate element, as `@import` is only valid at the start of a stylesheet */}
+    {customCss && (
+      <style
+        type="text/css"
+        data-likec4-custom-css={id}
+        nonce={nonce || undefined}>
+        {customCss}
+      </style>
+    )}
+  </>
 ))
 MemoizedStyle.displayName = 'MemoizedStyle'

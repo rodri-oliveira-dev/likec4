@@ -6,17 +6,20 @@
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
 import type * as c4 from '@likec4/core'
-import { MultiMap, nonexhaustive } from '@likec4/core/utils'
-import type { AstNode, AstNodeDescription, DiagnosticInfo, LangiumDocument } from 'langium'
-import { AstUtils, DocumentState } from 'langium'
-import { clamp, isNullish, isTruthy } from 'remeda'
+import type { AstNode, AstNodeDescription, DiagnosticInfo, LangiumDocument, URI } from 'langium'
 import type { ConditionalPick, MergeExclusive, Simplify, ValueOf, Writable } from 'type-fest'
-import type { Diagnostic } from 'vscode-languageserver-types'
 import type { LikeC4Grammar } from './generated/ast'
+import type { DocumentParser } from './model/model-parser'
+import type { IsValidFn } from './validation'
+import { MultiMap, nonexhaustive } from '@likec4/core/utils'
+import { AstUtils, DocumentState, UriUtils } from 'langium'
+import { clamp, filter, isEmptyish, isNullish, isTruthy, map, pipe, reduce } from 'remeda'
+import { hasProtocol } from 'ufo'
+import { Diagnostic, DiagnosticSeverity } from 'vscode-languageserver-types'
 import * as ast from './generated/ast'
 import { LikeC4LanguageMetaData } from './generated/module'
 import { isNotLikeC4Builtin } from './likec4lib'
-import type { IsValidFn } from './validation'
+import { stringHash } from './utils'
 
 export { ast }
 
@@ -73,15 +76,36 @@ export interface ParsedAstSpecification {
     astPath: string
     color?: c4.TagSpecification['color']
   }>
-  elements: Record<c4.ElementKind, c4.ElementSpecification>
-  relationships: Record<c4.RelationshipKind, c4.RelationshipSpecification>
+  elements: Record<c4.ElementKind, WithDescriptionFile & c4.ElementSpecification>
+  relationships: Record<c4.RelationshipKind, WithDescriptionFile & c4.RelationshipSpecification>
   colors: Record<
     c4.CustomColor,
     {
       color: c4.ColorLiteral
     }
   >
-  deployments: Record<c4.DeploymentKind, c4.ElementSpecification>
+  deployments: Record<c4.DeploymentKind, WithDescriptionFile & c4.ElementSpecification>
+}
+
+/**
+ * A file referenced by `descriptionFile`, as the parser resolved it.
+ *
+ * The content is read when the model is built, and not while documents are parsed, so a parsed
+ * entity holds only the reference until then.
+ */
+export interface DescriptionFileRef {
+  /** The value as written in the document */
+  readonly value: string
+  /**
+   * The URI of the file the value resolves to (FULL URI), or `null` when it does not name a file of the project
+   * (another scheme, a path outside of it): the validation reports why, and nothing is read for it.
+   */
+  readonly uri: string | null
+}
+
+/** The parsed deployments and relations carry the reference to their file too */
+export type WithDescriptionFile = {
+  descriptionFile?: DescriptionFileRef
 }
 
 export interface ParsedAstElement {
@@ -91,6 +115,7 @@ export interface ParsedAstElement {
   title?: string
   summary?: c4.MarkdownOrString
   description?: c4.MarkdownOrString
+  descriptionFile?: DescriptionFileRef
   technology?: string
   tags?: c4.NonEmptyArray<c4.Tag>
   links?: c4.NonEmptyArray<c4.Link>
@@ -125,6 +150,7 @@ export interface ParsedAstRelation {
   tags?: c4.NonEmptyArray<c4.Tag>
   title: string
   description?: c4.MarkdownOrString
+  descriptionFile?: DescriptionFileRef
   technology?: string
   color?: c4.Color
   line?: c4.RelationshipLineType
@@ -138,13 +164,40 @@ export interface ParsedAstRelation {
 // Alias for easier refactoring
 export type ParsedAstDeployment = Simplify<MergeExclusive<ParsedAstDeployment.Node, ParsedAstDeployment.Instance>>
 export namespace ParsedAstDeployment {
-  export type Node = c4.DeploymentNode
+  export type Node = c4.DeploymentNode & WithDescriptionFile
   export type Instance = Omit<c4.DeployedInstance, 'element'> & {
     readonly element: c4.FqnRef.ModelRef
-  }
+  } & WithDescriptionFile
 }
-export type ParsedAstDeploymentRelation = c4.DeploymentRelationship & {
+export type ParsedAstDeploymentRelation = c4.DeploymentRelationship & WithDescriptionFile & {
   astPath: string
+}
+
+export interface ParsedAstDiffElementRemoval {
+  fqn: c4.Fqn
+}
+
+export interface ParsedAstDiffRelationRemoval {
+  /**
+   * Fingerprint of the removed relation, see `relationFingerprint`
+   */
+  fingerprint: c4.RelationId
+}
+
+export interface ParsedAstDiff {
+  id: c4.DiffId
+  title: string | null
+  description: c4.MarkdownOrString | null
+  removeElements: ParsedAstDiffElementRemoval[]
+  removeRelations: ParsedAstDiffRelationRemoval[]
+  elements: ParsedAstElement[]
+  relations: ParsedAstRelation[]
+  extendElements: ParsedAstExtend[]
+  docUri: string
+  /**
+   * Dynamic views introduced by this diff. They are not part of the model until the diff is applied.
+   */
+  views: ParsedAstDynamicView[]
 }
 
 // Alias for refactoring
@@ -158,6 +211,7 @@ export interface ParsedAstElementView {
   astPath: string
   title: string | null
   description: c4.MarkdownOrString | null
+  descriptionFile?: DescriptionFileRef
   /**
    * Optional per-view navigation order.
    */
@@ -174,6 +228,7 @@ export interface ParsedAstDynamicView {
   astPath: string
   title: string | null
   description: c4.MarkdownOrString | null
+  descriptionFile?: DescriptionFileRef
   /**
    * Optional per-view navigation order.
    */
@@ -192,6 +247,7 @@ export interface ParsedAstDeploymentView {
   astPath: string
   title: string | null
   description: c4.MarkdownOrString | null
+  descriptionFile?: DescriptionFileRef
   /**
    * Optional per-view navigation order.
    */
@@ -237,27 +293,74 @@ export type LikeC4AstNode = ValueOf<ConditionalPick<ast.LikeC4AstType, AstNode>>
 type LikeC4DocumentDiagnostic = Diagnostic & DiagnosticInfo<LikeC4AstNode>
 
 export interface LikeC4DocumentProps {
-  diagnostics?: Array<LikeC4DocumentDiagnostic>
-  c4Specification?: ParsedAstSpecification
-  c4Elements?: ParsedAstElement[]
-  c4ExtendElements?: ParsedAstExtend[]
-  c4ExtendDeployments?: ParsedAstExtend[]
-  c4ExtendRelations?: ParsedAstExtendRelation[]
-  c4Relations?: ParsedAstRelation[]
-  c4Globals?: ParsedAstGlobals
-  c4Views?: ParsedAstView[]
-  c4Deployments?: ParsedAstDeployment[]
-  c4DeploymentRelations?: ParsedAstDeploymentRelation[]
-  c4Imports?: MultiMap<c4.ProjectId, c4.Fqn, Set<c4.Fqn>>
+  c4Specification: ParsedAstSpecification
+  c4Elements: ParsedAstElement[]
+  c4ExtendElements: ParsedAstExtend[]
+  c4ExtendDeployments: ParsedAstExtend[]
+  c4ExtendRelations: ParsedAstExtendRelation[]
+  c4Relations: ParsedAstRelation[]
+  c4Globals: ParsedAstGlobals
+  c4Views: ParsedAstView[]
+  c4Deployments: ParsedAstDeployment[]
+  c4DeploymentRelations: ParsedAstDeploymentRelation[]
+  c4Imports: MultiMap<c4.ProjectId, c4.Fqn, Set<c4.Fqn>>
+  c4Diffs: ParsedAstDiff[]
+  /**
+   * The files this document references with `descriptionFile`, as the parser resolved them
+   * (set of resolved paths)
+   */
+  c4DescriptionFiles: Set<string>
+  likec4Parser: DocumentParser
 }
 
 type LikeC4GrammarDocument = Omit<LangiumDocument<LikeC4Grammar>, 'diagnostics'>
 
-export interface LikeC4LangiumDocument extends LikeC4GrammarDocument, LikeC4DocumentProps {
+export interface LikeC4LangiumDocument extends LikeC4GrammarDocument, Partial<LikeC4DocumentProps> {
+  diagnostics?: Array<LikeC4DocumentDiagnostic>
   likec4ProjectId?: c4.ProjectId
+  likec4Parser?: DocumentParser
 }
-export interface ParsedLikeC4LangiumDocument extends LikeC4GrammarDocument, Required<LikeC4DocumentProps> {
+
+export const LikeC4DocumentPropKeys = [
+  'c4Specification',
+  'c4Elements',
+  'c4ExtendElements',
+  'c4ExtendDeployments',
+  'c4ExtendRelations',
+  'c4Relations',
+  'c4Globals',
+  'c4Views',
+  'c4Deployments',
+  'c4DeploymentRelations',
+  'c4Imports',
+  'c4Diffs',
+  'c4DescriptionFiles',
+  'likec4Parser',
+] as const satisfies ReadonlyArray<keyof LikeC4DocumentProps>
+
+/**
+ * Fails to compile if some key of {@link LikeC4DocumentProps} is missing in {@link LikeC4DocumentPropKeys}
+ * (`UnionToTuple` is not used, as its order depends on the order of the union members in the compiler)
+ */
+export type LikeC4DocumentPropKeysAreComplete = AssertNever<
+  Exclude<keyof LikeC4DocumentProps, (typeof LikeC4DocumentPropKeys)[number]>
+>
+type AssertNever<T extends never> = T
+
+export function isLikeC4PropKey<T>(key: T): key is T & keyof LikeC4DocumentProps {
+  return typeof key === 'string' && LikeC4DocumentPropKeys.includes(key as any)
+}
+
+export interface ParsedLikeC4LangiumDocument extends LikeC4GrammarDocument, LikeC4DocumentProps {
+  state: DocumentState.IndexedReferences | DocumentState.Linked | DocumentState.Validated
+  diagnostics?: Array<LikeC4DocumentDiagnostic>
   likec4ProjectId: c4.ProjectId
+  likec4Parser: DocumentParser
+}
+
+export interface ValidatedLikeC4LangiumDocument extends ParsedLikeC4LangiumDocument {
+  state: DocumentState.Validated
+  diagnostics: Array<LikeC4DocumentDiagnostic>
 }
 
 export function isLikeC4LangiumDocument(doc: LangiumDocument | undefined): doc is LikeC4LangiumDocument {
@@ -269,11 +372,12 @@ export function isLikeC4UserDocument(doc: LangiumDocument | undefined): doc is L
 }
 
 export function isParsedLikeC4LangiumDocument(
-  doc: LangiumDocument,
+  doc: LangiumDocument | undefined,
 ): doc is ParsedLikeC4LangiumDocument {
   return (
     isLikeC4LangiumDocument(doc)
-    && doc.state == DocumentState.Validated
+    && doc.state >= DocumentState.Linked
+    && !!doc.likec4Parser
     && !!doc.c4Specification
     && !!doc.c4Elements
     && !!doc.c4ExtendElements
@@ -284,7 +388,54 @@ export function isParsedLikeC4LangiumDocument(
     && !!doc.c4Deployments
     && !!doc.c4DeploymentRelations
     && !!doc.c4Imports
+    && !!doc.c4Diffs
+    && !!doc.c4DescriptionFiles
   )
+}
+
+export function isValidatedLikeC4LangiumDocument(
+  doc: LangiumDocument | undefined,
+): doc is ValidatedLikeC4LangiumDocument {
+  if (!isParsedLikeC4LangiumDocument(doc) || doc.state !== DocumentState.Validated) {
+    return false
+  }
+  // just ensure that diagnostics defined
+  doc.diagnostics ??= []
+  return true
+}
+
+export function isErrorDiagnostic(d: Diagnostic): d is LikeC4DocumentDiagnostic {
+  return d.severity === DiagnosticSeverity.Error
+}
+
+export function hasValidationErrors(
+  doc: LangiumDocument | undefined,
+): doc is ValidatedLikeC4LangiumDocument & { diagnostics: c4.NonEmptyArray<LikeC4DocumentDiagnostic> } {
+  return isValidatedLikeC4LangiumDocument(doc) && doc.diagnostics.some(isErrorDiagnostic)
+}
+
+export const NO_ERRORS = '' as const
+export function calcValidationHash(doc: LangiumDocument): string {
+  return pipe(
+    doc.diagnostics ?? [],
+    filter(isErrorDiagnostic),
+    map(d => `${Diagnostic.getMessageString(d)}|${d.node?.$type ?? ''}`),
+    reduce((acc, d, index) => stringHash(`${acc}|${d}|${index}`), NO_ERRORS as string),
+  )
+}
+
+/**
+ * Check if validation state changed by comparing current validation hash with cached one
+ * @param doc - Document to check
+ * @param container - Container with cached validation hash
+ * @returns true if validation state changed, false otherwise
+ */
+export function isValidationStateChanged(
+  doc: LikeC4LangiumDocument,
+  container: { validationHash: string },
+): boolean {
+  const currentHash = calcValidationHash(doc)
+  return currentHash !== container.validationHash
 }
 
 export function parseMarkdownAsString(node?: ast.MarkdownOrString): string | undefined {
@@ -406,6 +557,7 @@ export function toAutoLayout(
 ): c4.ViewRuleAutoLayout {
   const rankSep = rule.rankSep
   const nodeSep = rule.nodeSep
+  const compoundSep = rule.compoundSep
 
   let direction: c4.ViewRuleAutoLayout['direction']
   switch (rule.direction) {
@@ -433,6 +585,7 @@ export function toAutoLayout(
     direction,
     ...(nodeSep && { nodeSep }),
     ...(rankSep && { rankSep }),
+    ...(compoundSep && { compoundSep }),
   }
 }
 
@@ -465,9 +618,10 @@ export function getViewRulePredicateContainer<T extends AstNode>(el: T):
 
 const _isModel = (astNode: AstNode) => {
   return ast.isModel(astNode) ||
+    ast.isModelDiff(astNode) ||
     ast.isElementBody(astNode) ||
     ast.isExtendElementBody(astNode) ||
-    ast.isElementViewBody(astNode) ||
+    ast.isElementView(astNode) ||
     ast.isDynamicViewBody(astNode) ||
     ast.isElementRef(astNode)
 }
@@ -480,50 +634,77 @@ const _isDeployment = (astNode: AstNode) => {
     ast.isDeployedInstanceBody(astNode)
 }
 
+/**
+ * Returns `true` if the node is inside `global { }` or among view-independent rules of `views { }`
+ * (e.g. `style` outside of a view), where both model and deployment elements can be referenced.
+ *
+ * Rules inside a view do not count, they belong to the view.
+ */
 export function isFqnRefInsideGlobals(astNode: AstNode): boolean {
-  while (true) {
-    if (_isDeployment(astNode) || _isModel(astNode)) {
+  let node: AstNode | undefined = astNode
+  while (node) {
+    if (ast.isModel(node) || ast.isModelDeployments(node) || ast.isLikeC4View(node)) {
       return false
     }
-    if (ast.isGlobals(astNode) || ast.isModelViews(astNode)) {
+    if (ast.isGlobals(node) || ast.isModelViews(node)) {
       return true
     }
-    if (astNode.$container) {
-      astNode = astNode.$container
-    } else {
-      return false
-    }
+    node = node.$container
   }
+  return false
 }
 
+/**
+ * Returns `true` if the closest enclosing context of the node is model
+ * (model, element body, element or dynamic view, `ElementRef`), where only model elements can be referenced.
+ */
 export function isFqnRefInsideModel(astNode: AstNode): boolean {
-  while (true) {
-    if (_isDeployment(astNode)) {
+  let node: AstNode | undefined = astNode
+  while (node) {
+    if (_isDeployment(node)) {
       return false
     }
-    if (_isModel(astNode)) {
+    if (_isModel(node)) {
       return true
     }
-    if (astNode.$container) {
-      astNode = astNode.$container
-    } else {
-      return false
-    }
+    node = node.$container
   }
+  return false
 }
 
+/**
+ * Returns `true` if the closest enclosing context of the node is deployment
+ * (deployment model, deployment node or instance body, deployment view).
+ */
 export function isFqnRefInsideDeployment(astNode: AstNode): boolean {
-  while (true) {
-    if (_isModel(astNode)) {
+  let node: AstNode | undefined = astNode
+  while (node) {
+    if (_isModel(node)) {
       return false
     }
-    if (_isDeployment(astNode)) {
+    if (_isDeployment(node)) {
       return true
     }
-    if (astNode.$container) {
-      astNode = astNode.$container
-    } else {
-      return false
-    }
+    node = node.$container
+  }
+  return false
+}
+
+/**
+ * Resolves the URI of a description file property relative to the document containing the property.
+ * @param astNode The description file property node
+ * @param doc The document containing the property (optional, will be resolved from node if not provided)
+ * @returns The resolved URI or null if the value is empty or resolution fails
+ */
+export function resolveDescriptionFile(astNode: ast.DescriptionFileProperty, doc?: LangiumDocument): URI | null {
+  if (isEmptyish(astNode.value) || hasProtocol(astNode.value)) {
+    return null
+  }
+  try {
+    doc ??= AstUtils.getDocument(astNode)
+    // Resolve relative to directory of the document
+    return UriUtils.joinPath(doc.uri, '..', astNode.value)
+  } catch {
+    return null
   }
 }

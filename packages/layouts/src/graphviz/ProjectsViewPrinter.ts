@@ -1,8 +1,8 @@
 import type { HexColor } from '@likec4/core'
 import type { ComputedProjectEdge, ComputedProjectNode, ComputedProjectsView } from '@likec4/core/compute-view'
+import type { EdgeModel, NodeModel, RootGraphModel } from 'ts-graphviz'
 import { LikeC4Styles } from '@likec4/core/styles'
 import { nonNullable } from '@likec4/core/utils'
-import type { EdgeModel, NodeModel, RootGraphModel } from 'ts-graphviz'
 import { attribute as _ } from 'ts-graphviz'
 import { edgelabel } from './dot-labels'
 import { DotPrinter } from './DotPrinter'
@@ -33,6 +33,13 @@ export class ProjectsViewPrinter extends DotPrinter<ComputedProjectsView> {
       [_.likec4_project]: element.projectId,
     })
     return super.elementToNode(element, node)
+  }
+
+  /**
+   * Projects are rendered as cards, not as elements
+   */
+  protected override measureNode(): null {
+    return null
   }
 
   protected override addEdge(edge: ComputedProjectEdge, G: RootGraphModel): EdgeModel | null {

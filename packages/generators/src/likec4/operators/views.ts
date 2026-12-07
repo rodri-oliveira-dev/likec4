@@ -1,3 +1,5 @@
+import type { ZExpression } from '../schemas/expression'
+import type { ViewRuleGroupOutput } from '../schemas/views'
 import {
   hasProp,
   invariant,
@@ -7,7 +9,6 @@ import { CompositeGeneratorNode } from 'langium/generate'
 import { hasAtLeast, values } from 'remeda'
 import { NL } from '../../newline'
 import { schemas } from '../schemas'
-import type { ZExpression } from '../schemas/expression'
 import {
   type Op,
   body,
@@ -29,7 +30,6 @@ import {
   space,
   spaceBetween,
   text,
-  withctx,
   zodOp,
 } from './base'
 import { expression } from './expressions'
@@ -118,9 +118,27 @@ export const viewRuleStyle = zodOp(schemas.views.viewRuleStyle)(
     ),
   ),
 )
-export const viewRuleGroup = zodOp(schemas.views.viewRuleGroup)(({ ctx: _ctx, exec: _exec }) => {
-  throw new Error('not implemented')
-})
+export const viewRuleGroup = zodOp(schemas.views.viewRuleGroup)(
+  spaceBetween(
+    print('group'),
+    property('title', inlineText()),
+    body(
+      lines(
+        colorProperty(),
+        property('border', spaceBetween(print('border'), print())),
+        property('opacity', spaceBetween(print('opacity'), print(v => `${v}%`))),
+        property('multiple'),
+        property('size'),
+        property('padding'),
+        property('textSize'),
+        property(
+          'groupRules',
+          foreachNewLine(lazy(() => elementViewRule.noparse<ViewRuleGroupOutput['groupRules'][number]>())),
+        ),
+      ),
+    ),
+  ),
+)
 export const viewRuleGlobalStyle = zodOp(schemas.views.viewRuleGlobalStyle)(({ ctx: _ctx, exec: _exec }) => {
   throw new Error('not implemented')
 })
@@ -132,11 +150,22 @@ export const viewRuleAutoLayout = zodOp(schemas.views.viewRuleAutoLayout)(
   spaceBetween(
     print('autoLayout'),
     printProperty('direction'),
-    guard(
-      hasProp('rankSep'),
-      spaceBetween(
-        printProperty('rankSep'),
-        printProperty('nodeSep'),
+    select(
+      // compoundSep is the third number, so a rankSep or nodeSep that is not set is written as 0
+      // before it. The parser and compute read a 0 spacing as not set, so the rule parses back the same.
+      rule => hasProp(rule, 'compoundSep') ? { ...rule, rankSep: rule.rankSep ?? 0, nodeSep: rule.nodeSep ?? 0 } : rule,
+      guard(
+        hasProp('rankSep'),
+        spaceBetween(
+          printProperty('rankSep'),
+          guard(
+            hasProp('nodeSep'),
+            spaceBetween(
+              printProperty('nodeSep'),
+              printProperty('compoundSep'),
+            ),
+          ),
+        ),
       ),
     ),
   ),
@@ -149,9 +178,21 @@ export const deploymentViewRuleIncludeAncestors = zodOp(schemas.views.deployment
   ),
 )
 
-export const viewRuleRank = zodOp(schemas.views.viewRuleRank)(({ ctx: _ctx, exec: _exec }) => {
-  throw new Error('not implemented')
-})
+export const viewRuleRank = zodOp(schemas.views.viewRuleRank)(
+  spaceBetween(
+    print('rank'),
+    property('rank', print()),
+    body(
+      property(
+        'targets',
+        foreach(
+          expression(),
+          separateComma(),
+        ),
+      ),
+    ),
+  ),
+)
 
 export const elementViewRule = zodOp(schemas.views.elementViewRule)(
   ({ ctx, exec }) => {
@@ -228,6 +269,12 @@ export const deploymentViewRule = zodOp(schemas.views.deploymentViewRule)(
     }
     if ('includeAncestors' in ctx) {
       return exec(ctx, deploymentViewRuleIncludeAncestors.noparse())
+    }
+    if ('rank' in ctx) {
+      return exec(ctx, viewRuleRank.noparse())
+    }
+    if ('groupRules' in ctx) {
+      return exec(ctx, viewRuleGroup.noparse())
     }
     if ('direction' in ctx) {
       return exec(ctx, viewRuleAutoLayout.noparse())

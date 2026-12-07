@@ -5,6 +5,8 @@
 //
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
+import type { FormattingOptions as LSFormattingOptions, Range, TextEdit } from 'vscode-languageserver-types'
+import type { LikeC4Services } from '../module'
 import { isAnyOf, nonexhaustive } from '@likec4/core'
 import {
   type AstNode,
@@ -15,10 +17,8 @@ import {
 } from 'langium'
 import { type NodeFormatter, AbstractFormatter, Formatting, FormattingRegion } from 'langium/lsp'
 import { filter, isTruthy } from 'remeda'
-import type { FormattingOptions as LSFormattingOptions, Range, TextEdit } from 'vscode-languageserver-types'
 import * as ast from '../generated/ast'
 import { logger } from '../logger'
-import type { LikeC4Services } from '../module'
 import * as utils from './utils'
 import { isMultiline } from './utils'
 
@@ -112,6 +112,7 @@ export class LikeC4Formatter extends AbstractFormatter {
     this.formatViewRuleStyle(node)
     this.formatLeafProperty(node)
     this.formatLinkProperty(node)
+    this.formatDescriptionFileProperty(node)
     this.formatNavigateToProperty(node)
     this.formatTags(node)
   }
@@ -224,7 +225,7 @@ export class LikeC4Formatter extends AbstractFormatter {
   protected removeIndentFromTopLevelStatements(node: AstNode) {
     if (ast.isLikeC4Grammar(node.$container)) {
       const formatter = this.getNodeFormatter(node)
-      formatter.keywords('specification', 'model', 'views', 'likec4lib', 'global', 'deployments', 'import')
+      formatter.keywords('specification', 'model', 'views', 'likec4lib', 'global', 'deployments', 'import', 'diff')
         .prepend(FormattingOptions.noIndent)
     }
   }
@@ -243,6 +244,9 @@ export class LikeC4Formatter extends AbstractFormatter {
       || ast.isGlobalDynamicPredicateGroup(node)
       || ast.isGlobalStyleGroup(node)
       || ast.isModel(node)
+      || ast.isModelDiff(node)
+      || ast.isDiffRemove(node)
+      || ast.isDiffAdd(node)
       || ast.isElementBody(node)
       || ast.isExtendElementBody(node)
       || ast.isRelationBody(node)
@@ -254,6 +258,7 @@ export class LikeC4Formatter extends AbstractFormatter {
       || ast.isDeploymentViewBody(node)
       || ast.isViewRuleStyle(node)
       || ast.isViewRuleGroup(node)
+      || ast.isDeploymentViewRuleGroup(node)
       || ast.isCustomElementProperties(node)
       || ast.isCustomRelationProperties(node)
       || ast.isElementStyleProperty(node)
@@ -357,6 +362,7 @@ export class LikeC4Formatter extends AbstractFormatter {
       const propertyName = formatter.keywords(
         'title',
         'description',
+        'descriptionFile',
         'order',
         'routing',
         'technology',
@@ -398,14 +404,38 @@ export class LikeC4Formatter extends AbstractFormatter {
 
   protected formatLinkProperty(node: AstNode) {
     this.on(node, ast.isLinkProperty, (n, f) => {
-      f.keyword('link').append(FormattingOptions.oneSpace)
+      // Only one rule may own the gap after `link`, or `link:` and `link :` keep flipping
+      const colon = f.keyword(':')
+      if (colon.nodes.length === 0) {
+        f.keyword('link').append(FormattingOptions.oneSpace)
+      } else {
+        colon
+          .prepend(FormattingOptions.noSpace)
+          .append(FormattingOptions.oneSpace)
+      }
       f.property('value').append(FormattingOptions.oneSpace)
-      f.keyword(':')
-        .prepend(FormattingOptions.noSpace)
-        .append(FormattingOptions.oneSpace)
 
       f.keyword(';')
         .prepend(FormattingOptions.noSpace)
+        .append(FormattingOptions.newLine)
+    })
+  }
+
+  protected formatDescriptionFileProperty(node: AstNode) {
+    this.on(node, ast.isDescriptionFileProperty, (n, f) => {
+      const colon = f.keyword(':')
+      if (colon.nodes.length === 0) {
+        f.keyword('descriptionFile').append(FormattingOptions.oneSpace)
+      } else {
+        colon
+          .prepend(FormattingOptions.noSpace)
+          .append(FormattingOptions.oneSpace)
+      }
+
+      // The value is a `Uri`, and the terminal takes a `;` written next to it as part of the path
+      // (`./spec.md;` resolves to `./spec.md;`), so the semicolon keeps one space before it.
+      f.keyword(';')
+        .prepend(FormattingOptions.oneSpace)
         .append(FormattingOptions.newLine)
     })
   }
@@ -420,16 +450,21 @@ export class LikeC4Formatter extends AbstractFormatter {
       f.keyword('autoLayout').append(FormattingOptions.oneSpace)
       f.property('rankSep').prepend(FormattingOptions.oneSpace)
       f.property('nodeSep').prepend(FormattingOptions.oneSpace)
+      f.property('compoundSep').prepend(FormattingOptions.oneSpace)
       f.property('routing').prepend(FormattingOptions.oneSpace)
     })
   }
 
   protected formatMetadataProperty(node: AstNode) {
     this.on(node, ast.isMetadataAttribute, (n, f) => {
-      f.property('key').append(FormattingOptions.oneSpace)
-      f.keyword(':')
-        .prepend(FormattingOptions.noSpace)
-        .append(FormattingOptions.oneSpace)
+      const colon = f.keyword(':')
+      if (colon.nodes.length === 0) {
+        f.property('key').append(FormattingOptions.oneSpace)
+      } else {
+        colon
+          .prepend(FormattingOptions.noSpace)
+          .append(FormattingOptions.oneSpace)
+      }
       f.keyword(';')
         .prepend(FormattingOptions.noSpace)
         .append(FormattingOptions.newLine)
@@ -576,6 +611,9 @@ export class LikeC4Formatter extends AbstractFormatter {
 
   protected formatViewRuleGroup(node: AstNode) {
     this.on(node, ast.isViewRuleGroup, (n, f) => {
+      f.keyword('group').append(FormattingOptions.oneSpace)
+    })
+    this.on(node, ast.isDeploymentViewRuleGroup, (_n, f) => {
       f.keyword('group').append(FormattingOptions.oneSpace)
     })
   }
@@ -802,6 +840,8 @@ export class LikeC4Formatter extends AbstractFormatter {
     region = region ?? this.on(node, ast.isRelation)
       ?.properties('title', 'technology')
     region = region ?? this.on(node, ast.isViewRuleGroup)
+      ?.properties('title')
+    region = region ?? this.on(node, ast.isDeploymentViewRuleGroup)
       ?.properties('title')
     region = region ?? this.on(node, ast.isStepStatement)
       ?.properties('title')

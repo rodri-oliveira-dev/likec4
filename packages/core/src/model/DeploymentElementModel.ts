@@ -1,4 +1,3 @@
-import { isEmpty, isEmptyish, isShallowEqual, isTruthy, unique } from 'remeda'
 import type { SetRequired } from 'type-fest'
 import type {
   Any,
@@ -17,18 +16,20 @@ import type {
   RichTextOrEmpty,
   scalar,
 } from '../types'
-import { exact, preferDescription, preferSummary, RichText } from '../types'
 import type * as aux from '../types/_aux'
-import { commonAncestor, hierarchyLevel, nameFromFqn } from '../utils/fqn'
-import { nonNullable } from '../utils/invariant'
-import { ihead } from '../utils/iterable/head'
-import { memoizeProp } from '../utils/memoize-prop'
-import { difference, intersection, union } from '../utils/set'
 import type { LikeC4DeploymentModel } from './DeploymentModel'
 import type { ElementModel } from './ElementModel'
 import type { AnyRelationshipModel, RelationshipModel, RelationshipsIterator } from './RelationModel'
 import type { IncomingFilter, OutgoingFilter, WithMetadata, WithTags } from './types'
 import type { LikeC4ViewModel } from './view/LikeC4ViewModel'
+import { isEmpty, isEmptyish, isShallowEqual, isTruthy, unique } from 'remeda'
+import { exact, preferDescription, preferSummary, RichText } from '../types'
+import { commonAncestor, hierarchyLevel, nameFromFqn } from '../utils/fqn'
+import { nonNullable } from '../utils/invariant'
+import { ihead } from '../utils/iterable/head'
+import { memoizeProp } from '../utils/memoize-prop'
+import { difference, intersection, union } from '../utils/set'
+import { memoizeDescription, memoizeSummary } from './utils/richtext'
 
 export type DeploymentElementsIterator<A extends Any> = IteratorLike<DeploymentElementModel<A>>
 export type DeployedInstancesIterator<A extends Any> = IteratorLike<DeployedInstanceModel<A>>
@@ -36,7 +37,7 @@ export type DeploymentNodesIterator<A extends Any> = IteratorLike<DeploymentNode
 
 export type DeploymentElementModel<A extends Any = Any> = DeploymentNodeModel<A> | DeployedInstanceModel<A>
 
-abstract class AbstractDeploymentElementModel<A extends Any> implements WithTags<A>, WithMetadata<A> {
+export abstract class AbstractDeploymentElementModel<A extends Any> implements WithTags<A>, WithMetadata<A> {
   /**
    * Don't use in runtime, only for type inference
    */
@@ -84,11 +85,18 @@ abstract class AbstractDeploymentElementModel<A extends Any> implements WithTags
   }
 
   /**
+   * Returns true if the element has a summary and a description
+   */
+  get hasSummary(): boolean {
+    return this.summary.nonEmpty && !this.summary.equals(this.description)
+  }
+
+  /**
    * Short description of the element.
    * Falls back to description if summary is not provided.
    */
   get summary(): RichTextOrEmpty {
-    return RichText.memoize(this, 'summary', preferSummary(this.$node))
+    return memoizeSummary(this, preferSummary(this.$node))
   }
 
   /**
@@ -96,7 +104,7 @@ abstract class AbstractDeploymentElementModel<A extends Any> implements WithTags
    * Falls back to summary if description is not provided.
    */
   get description(): RichTextOrEmpty {
-    return RichText.memoize(this, 'description', preferDescription(this.$node))
+    return memoizeDescription(this, preferDescription(this.$node))
   }
 
   get technology(): string | null {
@@ -451,18 +459,27 @@ export class DeployedInstanceModel<A extends Any = Any> extends AbstractDeployme
     return (this.$instance.metadata ?? this.element.metadata ?? {}) as aux.Metadata<A>
   }
 
+  public override hasMetadata(): boolean {
+    return !isEmpty(this.metadata)
+  }
+
+  public override getMetadata(): aux.Metadata<A>
+  public override getMetadata(field: aux.MetadataKey<A>): string | string[] | undefined
+  public override getMetadata(field?: aux.MetadataKey<A>): aux.Metadata<A> | string | string[] | undefined {
+    const metadata = this.metadata
+    return field ? metadata[field] : metadata
+  }
+
   override get summary(): RichTextOrEmpty {
-    return RichText.memoize(
+    return memoizeSummary(
       this,
-      'summary',
       preferSummary(this.$instance) ?? preferSummary(this.element.$element),
     )
   }
 
   override get description(): RichTextOrEmpty {
-    return RichText.memoize(
+    return memoizeDescription(
       this,
-      'description',
       preferDescription(this.$instance) ?? preferDescription(this.element.$element),
     )
   }
@@ -621,7 +638,7 @@ export class DeploymentRelationModel<A extends Any = Any>
    * Falls back to description if summary is not provided.
    */
   get summary(): RichTextOrEmpty {
-    return RichText.memoize(this, 'summary', preferSummary(this.$relationship))
+    return RichText.memoize(this, 'summary', preferSummary(this.$relationship), this.$model.$model.resolveMarkdownRef)
   }
 
   /**
@@ -629,7 +646,12 @@ export class DeploymentRelationModel<A extends Any = Any>
    * Falls back to summary if description is not provided.
    */
   get description(): RichTextOrEmpty {
-    return RichText.memoize(this, 'description', preferDescription(this.$relationship))
+    return RichText.memoize(
+      this,
+      'description',
+      preferDescription(this.$relationship),
+      this.$model.$model.resolveMarkdownRef,
+    )
   }
 
   get tags(): aux.Tags<A> {

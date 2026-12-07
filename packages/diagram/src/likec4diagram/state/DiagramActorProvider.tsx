@@ -5,19 +5,22 @@
 //
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
-import type { DiagramView, DynamicViewDisplayVariant, WhereOperator } from '@likec4/core/types'
+import type { DiagramView, DynamicViewDisplayVariant, ProjectId, WhereOperator } from '@likec4/core/types'
+import type { RelationshipBrowserScope, ViewPaddings } from '../../LikeC4Diagram.props'
+import type { Types } from '../types'
 import { useActorRef } from '@xstate/react'
 import { useStoreApi } from '@xyflow/react'
-import { type PropsWithChildren, useEffect, useRef } from 'react'
-import { isNullish } from 'remeda'
+import { shallowEqual } from 'fast-equals'
+import { type PropsWithChildren, useEffect } from 'react'
 import { MaxZoom, MinZoom } from '../../base/const'
+import { ComparingLayoutsProvider } from '../../context/ComparingLayoutsContext'
 import { useDiagramEventHandlers } from '../../context/DiagramEventHandlers'
 import { DiagramFeatures, useEnabledFeatures } from '../../context/DiagramFeatures'
 import { useEditorActorLogic } from '../../editor/useEditorActorLogic'
 import {
   DiagramActorContextProvider,
   DiagramApiContextProvider,
-  selectDiagramContext,
+  selectDiagramSnapshot,
   useDiagramSelector,
 } from '../../hooks/safeContext'
 import {
@@ -25,14 +28,14 @@ import {
   useOnDiagramEvent,
 } from '../../hooks/useDiagram'
 import { useUpdateEffect } from '../../hooks/useUpdateEffect'
-import type { RelationshipBrowserScope, ViewPaddings } from '../../LikeC4Diagram.props'
-import type { Types } from '../types'
 import { DiagramApi } from './diagram-api'
 import { diagramMachine } from './machine'
+import { deriveToggledFeatures, isComparingLayouts } from './machine.setup'
 import { DiagramToggledFeaturesPersistence } from './persistence'
 
 export function DiagramActorProvider({
   id,
+  projectId = 'default' as ProjectId,
   view,
   zoomable,
   pannable,
@@ -49,6 +52,7 @@ export function DiagramActorProvider({
   relationshipBrowserScope,
 }: PropsWithChildren<{
   id: string
+  projectId?: ProjectId | undefined
   view: DiagramView
   zoomable: boolean
   pannable: boolean
@@ -81,6 +85,7 @@ export function DiagramActorProvider({
       input: {
         xystore,
         view,
+        projectId,
         zoomable,
         pannable,
         fitView,
@@ -97,18 +102,10 @@ export function DiagramActorProvider({
       },
     },
   )
-  const actorRef = useRef(actor)
-  if (actorRef.current !== actor) {
-    console.warn('DiagramMachine actor instance changed', {
-      previous: actorRef.current.getSnapshot().context,
-      current: actor.getSnapshot().context,
-    })
-    actorRef.current = actor
-  }
 
   useEffect(() => {
     actor.send({ type: 'update.features', features })
-  }, [actor, features])
+  }, [features])
 
   useUpdateEffect(
     () =>
@@ -129,7 +126,6 @@ export function DiagramActorProvider({
         },
       }),
     [
-      actor,
       zoomable,
       where,
       pannable,
@@ -147,16 +143,16 @@ export function DiagramActorProvider({
   useUpdateEffect(() => {
     if (!_defaultVariant) return
     actor.send({ type: 'switch.dynamicViewVariant', variant: _defaultVariant })
-  }, [actor, _defaultVariant])
+  }, [_defaultVariant])
 
   useEffect(
-    () => actor.send({ type: 'update.view', view, source: 'external' }),
-    [actor, view],
+    () => actor.send({ type: 'update.view', view, source: 'external', projectId }),
+    [view, projectId],
   )
 
   return (
     <DiagramActorContextProvider value={actor}>
-      <DiagramApiContextProvider value={DiagramApi.withActor(actorRef)}>
+      <DiagramApiContextProvider value={DiagramApi.withActor(actor)}>
         <ToggledFeatures>
           {children}
         </ToggledFeatures>
@@ -166,47 +162,21 @@ export function DiagramActorProvider({
   )
 }
 
-const selectToggledFeatures = selectDiagramContext(context => {
-  let toggledFeatures = context.toggledFeatures
-
-  const hasDrifts = context.view.drifts != null && context.view.drifts.length > 0
-
-  const enableCompareWithLatest = hasDrifts
-    && context.features.enableCompareWithLatest
-    && (toggledFeatures.enableCompareWithLatest ?? false)
-    // Compare with latest is disabled during active walkthrough
-    && isNullish(context.activeWalkthrough)
-
-  const enableReadOnly = context.features.enableReadOnly
-    || toggledFeatures.enableReadOnly
-    // Active walkthrough forces readonly
-    || !!context.activeWalkthrough
-    // Compare with latest enforces readonly
-    || (enableCompareWithLatest && context.view._layout === 'auto')
-
-  // Update toggled features if changed
-  if (
-    toggledFeatures.enableReadOnly !== enableReadOnly ||
-    toggledFeatures.enableCompareWithLatest !== enableCompareWithLatest
-  ) {
-    toggledFeatures = {
-      ...toggledFeatures,
-      enableCompareWithLatest,
-      enableReadOnly,
-    }
-  }
-
-  return toggledFeatures
-})
+const selectToggledFeatures = selectDiagramSnapshot((snapshot) => ({
+  toggledFeatures: deriveToggledFeatures(snapshot),
+  isComparing: isComparingLayouts(snapshot),
+}), (a, b) => a.isComparing === b.isComparing && shallowEqual(a.toggledFeatures, b.toggledFeatures))
 
 function ToggledFeatures({ children }: PropsWithChildren) {
-  const toggledFeatures = useDiagramSelector(selectToggledFeatures)
+  const { toggledFeatures, isComparing } = useDiagramSelector(selectToggledFeatures)
   useUpdateEffect(() => {
     DiagramToggledFeaturesPersistence.write(toggledFeatures)
   }, [toggledFeatures])
   return (
     <DiagramFeatures overrides={toggledFeatures}>
-      {children}
+      <ComparingLayoutsProvider value={isComparing}>
+        {children}
+      </ComparingLayoutsProvider>
     </DiagramFeatures>
   )
 }

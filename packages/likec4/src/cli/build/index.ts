@@ -5,16 +5,19 @@
 //
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
-import { fromWorkspace } from '@likec4/language-services/node'
-import { resolve } from 'node:path'
-import k from 'tinyrainbow'
 import type * as yargs from 'yargs'
+import { resolve } from 'node:path'
+import { buildApp, resolveAppConfig } from '@likec4/spa/vite'
+import k from 'tinyrainbow'
 import { createLikeC4Logger } from '../../logger'
-import { viteBuild } from '../../vite/vite-build'
+import { appFromPackage } from '../../vite/app-from-package'
+import { relativeToCwd } from '../../vite/utils'
 import { notifyAvailableUpdate } from '../check-update/utils'
 import { ensureReact } from '../ensure-libs'
 import {
+  appConfig,
   base,
+  customization,
   outputSingleFile,
   path,
   publicDir,
@@ -23,8 +26,10 @@ import {
   useDotBin,
   useHashHistory,
   webcomponentPrefix,
+  withoutDefault,
 } from '../options'
 import { showSupportUsMessage } from '../support-message'
+import { initLikeC4 } from '../utils'
 
 const buildCmd = (yargs: yargs.Argv) => {
   return yargs
@@ -34,7 +39,8 @@ const buildCmd = (yargs: yargs.Argv) => {
       describe: 'Build a static website',
       builder: yargs =>
         yargs
-          .positional('path', path)
+          .positional('path', withoutDefault(path))
+          .option('app-config', appConfig)
           .option('output', {
             alias: 'o',
             type: 'string',
@@ -44,14 +50,15 @@ const buildCmd = (yargs: yargs.Argv) => {
           })
           .option('base', base)
           .option('use-hash-history', useHashHistory)
-          .option('use-dot', useDotBin)
-          .option('webcomponent-prefix', webcomponentPrefix)
+          .option('use-dot', withoutDefault(useDotBin))
+          .option('webcomponent-prefix', withoutDefault(webcomponentPrefix))
           .option('build-webcomponent', {
             type: 'boolean',
-            default: true,
+            defaultDescription: 'true',
             describe: 'enable/disable webcomponent build',
           })
-          .option('title', title)
+          .option('title', withoutDefault(title))
+          .option('customization', customization)
           .option('output-single-file', outputSingleFile)
           .option('public', publicDir)
           .option('theme', theme)
@@ -68,39 +75,51 @@ const buildCmd = (yargs: yargs.Argv) => {
             k.gray('Copy files from \'assets\' to the output directory as-is'),
           ),
       handler: async (args) => {
-        const params = {
-          useHashHistory: args['use-hash-history'] ?? false,
-          useDotBin: args['use-dot'],
-          webcomponentPrefix: args['webcomponent-prefix'],
-          buildWebcomponent: args['build-webcomponent'],
-          outputSingleFile: args['output-single-file'] ?? false,
-        }
         await notifyAvailableUpdate()
         await ensureReact()
 
         const logger = createLikeC4Logger('c4:build')
 
-        await using languageServices = await fromWorkspace(args.path, {
-          graphviz: args['use-dot'] ? 'binary' : 'wasm',
-          watch: false,
-        })
-
-        const outputDir = args.output ?? resolve(languageServices.workspace, 'dist')
-        let likec4AssetsDir = resolve(outputDir, 'assets')
-
-        await viteBuild({
+        const config = await resolveAppConfig({
+          appConfig: args['app-config'],
+          path: args.path,
+          useDot: args['use-dot'],
           base: args.base,
-          useHashHistory: params.outputSingleFile || params.useHashHistory,
-          customLogger: logger,
-          webcomponentPrefix: params.webcomponentPrefix,
-          buildWebcomponent: params.buildWebcomponent,
           title: args.title,
           theme: args.theme,
-          languageServices,
-          likec4AssetsDir,
+          useHashHistory: args['use-hash-history'],
+          webcomponentPrefix: args['webcomponent-prefix'],
+          customization: args.customization,
+          publicDir: args.public,
+          output: args.output,
+          outputSingleFile: args['output-single-file'],
+          buildWebcomponent: args['build-webcomponent'],
+        })
+        if (config.configFile) {
+          logger.info(`${k.cyan('app config')} ${k.dim(relativeToCwd(config.configFile))}`)
+        }
+
+        await using languageServices = await initLikeC4({
+          path: config.workspace,
+          useDotBin: config.graphviz === 'binary',
+        })
+
+        const outputDir = config.build.outDir ?? resolve(languageServices.workspace, 'dist')
+
+        await buildApp({
+          app: appFromPackage(),
+          base: config.base,
+          useHashHistory: config.build.singleFile || config.useHashHistory,
+          customLogger: logger,
+          webcomponentPrefix: config.webcomponentPrefix,
+          buildWebcomponent: config.build.webcomponent,
+          title: config.title,
+          theme: config.theme,
+          customization: config.customization,
+          likec4: languageServices,
           outputDir,
-          outputSingleFile: params.outputSingleFile,
-          userPublicDir: args.public,
+          outputSingleFile: config.build.singleFile,
+          userPublicDir: config.publicDir,
         })
 
         showSupportUsMessage()

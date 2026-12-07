@@ -6,6 +6,7 @@
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
 import type { ElementShape } from '@likec4/core'
+import type { ElementIconRenderer, ElementIconRendererProps } from '../LikeC4Diagram.props'
 import { cx as clsx } from '@likec4/styles/css'
 import {
   type IconProps,
@@ -25,10 +26,10 @@ import {
   type ReactNode,
   type RefAttributes,
   createContext,
+  use,
   useContext,
   useMemo,
 } from 'react'
-import type { ElementIconRenderer, ElementIconRendererProps } from '../LikeC4Diagram.props'
 
 const IconRendererContext = createContext<ElementIconRenderer | null>(null)
 
@@ -50,9 +51,16 @@ export function IconRendererProvider({
   value,
   children,
 }: PropsWithChildren<{ value: ElementIconRenderer | null }>) {
-  const outerScope = useContext(IconRendererContext)
-  if (outerScope) {
+  if (!value) {
     return <>{children}</>
+  }
+  const outerScope = use(IconRendererContext)
+  if (outerScope) {
+    const _value = value
+    // Chain the renderers: outerScope -> _value
+    value = (props: ElementIconRendererProps) => {
+      return _value(props) ?? outerScope(props)
+    }
   }
   return (
     <IconRendererContext.Provider value={value}>
@@ -225,8 +233,12 @@ function decodeSvgDataUrl(dataUrl: string): string | null {
 const iconUrl = (group: string, name: string) =>
   `https://icons.like-c4.dev/${encodeURIComponent(group)}/${encodeURIComponent(name)}.svg`
 
-function BootstrapIconMask({ name, ...props }: Omit<ElementIconRendererProps, 'node'> & { name: string }) {
-  const url = iconUrl('bootstrap', name)
+function MaskedIcon({
+  name,
+  group,
+  ...props
+}: Omit<ElementIconRendererProps, 'node'> & { name: string; group: 'bootstrap' | 'md' }) {
+  const url = iconUrl(group, name)
   const style = {
     display: 'inline-block',
     width: '100%',
@@ -253,8 +265,8 @@ export function DefaultIconRenderer({ node, ...props }: ElementIconRendererProps
     return null
   }
 
-  if (group === 'bootstrap') {
-    return <BootstrapIconMask {...props} name={name} />
+  if (group === 'bootstrap' || group === 'md') {
+    return <MaskedIcon {...props} name={name} group={group} />
   }
 
   return <img {...props} src={iconUrl(group, name)} />

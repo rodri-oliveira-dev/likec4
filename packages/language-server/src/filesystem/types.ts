@@ -115,11 +115,4 @@ export interface LikeC4ManualLayouts extends Disposable {
    * The listener will be called when a manual layout is created, updated, or deleted.
    */
   onManualLayoutUpdate(listener: ManualLayoutUpdateListener): Disposable
-
-  /**
-   * Handles file system updates for manual layouts.
-   * Used by the file system watcher to notify the manual layouts module of changes.
-   * @param event The file system event
-   */
-  handleFileSystemUpdate(event: { update: URI; delete?: never } | { delete: URI; update?: never }): Promise<void>
 }

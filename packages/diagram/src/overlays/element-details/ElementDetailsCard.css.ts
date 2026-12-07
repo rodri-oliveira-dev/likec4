@@ -3,31 +3,23 @@
 // Copyright (c) 2023-2026 Denis Davydkov
 // Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 //
-import { css } from '@likec4/styles/css'
-import { flex } from '@likec4/styles/patterns'
+import { css, cx, sva } from '@likec4/styles/css'
+import { styled } from '@likec4/styles/jsx'
+import { hstack } from '@likec4/styles/patterns'
+import { overlay } from '@likec4/styles/recipes'
 
 export const backdropBlur = '--_blur'
 export const backdropOpacity = '--_opacity'
 
-export const dialog = css({
-  boxSizing: 'border-box',
-  margin: '0',
-  padding: '0',
-  position: 'fixed',
-  inset: '0',
-  width: '100vw',
-  height: '100vh',
-  maxWidth: '100vw',
-  maxHeight: '100vh',
-  background: 'transparent',
-  border: 'transparent',
-  _backdrop: {
-    // WebkitBackdropFilter: `blur(${backdropBlur})`,
-    backdropFilter: 'auto',
-    backdropBlur: `var(${backdropBlur})`,
-    backgroundColor: `[rgb(36 36 36 / var(${backdropOpacity}, 5%))]`,
-  },
-})
+export const dialog = cx(
+  overlay({
+    fullscreen: true,
+  }),
+  css({
+    background: 'transparent',
+  }),
+)
+
 export const card = css({
   position: 'absolute',
   pointerEvents: 'all',
@@ -60,18 +52,19 @@ export const cardHeader = css({
   cursor: 'move',
 })
 
-export const title = css({
-  display: 'block',
-  fontFamily: 'likec4.element',
-  fontOpticalSizing: 'auto',
-  fontStyle: 'normal',
-  fontWeight: 'bold',
-  fontSize: '[24px]',
-  lineHeight: 'xs',
-  overflow: 'hidden',
-  textOverflow: 'ellipsis',
-  wordBreak: 'break-word',
-  lineClamp: 2,
+export const ElementTitle = styled('div', {
+  base: {
+    fontFamily: 'likec4.element',
+    fontOpticalSizing: 'auto',
+    fontStyle: 'normal',
+    fontWeight: 'bold',
+    fontSize: 'h2',
+    lineHeight: 'xs',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    wordBreak: 'break-word',
+    lineClamp: 2,
+  },
 })
 
 const iconSize = '40px'
@@ -104,14 +97,13 @@ export const elementIcon = css({
 
 const viewTitleColor = '--view-title-color'
 const iconColor = '--icon-color'
-export const viewButton = css({
-  // display: 'flex',
+export const viewButton = hstack({
+  flexWrap: 'nowrap',
   width: '100%',
   background: 'surface.default',
   borderRadius: 'sm',
   padding: `[10px 8px]`,
-  // gap: 6,
-  // alignItems: 'flex-start',
+  gap: '2',
   transition: 'fast',
   border: `default`,
   borderStyle: 'dashed',
@@ -144,99 +136,58 @@ export const viewButton = css({
   },
 })
 
-export const viewButtonTitle = css({
-  transition: 'fast',
-  color: `[var(${viewTitleColor}, {colors.mantine.gray[7]})]`,
-  fontSize: '[15px]',
-  fontWeight: 'medium',
-  lineHeight: '[1.4]',
+export const ViewButtonTitle = styled('div', {
+  base: {
+    transition: 'fast',
+    color: `[var(${viewTitleColor}, {colors.mantine.gray[7]})]`,
+    fontSize: '[15px]',
+    fontWeight: 'medium',
+    lineHeight: '[1.4]',
+    lineClamp: 1,
+  },
 })
 
-export const tabsRoot = flex({
-  flex: '1',
+// Properties tab: description reads as the main pane, facts sit in a sidebar (see PropertiesSplit)
+export const propertiesMain = css({
+  height: '100%',
+  // align the article with the card's left edge (icon, tabs, footer)
+  '& > .mantine-ScrollArea-viewport': {
+    paddingLeft: '0!',
+  },
+})
+
+export const propertiesSidebar = css({
+  width: '100%',
+  height: '100%',
+  borderRadius: 'md',
+  backgroundColor: 'surface.sunken',
+  '& > .mantine-ScrollArea-viewport': {
+    padding: '3!',
+  },
+})
+
+export const facts = css({
+  display: 'flex',
   flexDirection: 'column',
-  justifyContent: 'stretch',
-  overflow: 'hidden',
-  gap: 'sm',
+  gap: '6',
 })
 
-export const tabsList = css({
-  // flex: '0',
-  background: 'mantine.gray[1]',
-  borderRadius: 'sm',
-  flexWrap: 'nowrap',
-  gap: '1.5', // 6px
-  padding: '1',
-  _dark: {
-    background: 'mantine.dark[7]',
-  },
+export const factLabel = css({
+  textStyle: 'fieldLabel',
+  margin: '0',
+  marginBottom: '2',
 })
 
-export const tabsTab = css({
-  fontSize: 'xs',
-  fontWeight: 'medium',
-  flexGrow: 1,
-  padding: '[6px 8px]',
-  transition: 'fast',
-  borderRadius: 'sm',
-  color: 'mantine.gray[7]',
-  _hover: {
-    transitionTimingFunction: 'out',
-    color: 'text',
-    background: 'mantine.gray[3]',
-  },
-  ['&[data-active]']: {
-    transition: 'none',
-    background: 'white',
-    shadow: 'xs',
-    color: 'text',
-  },
-  _dark: {
-    color: 'mantine.dark[1]',
-    _hover: {
-      color: 'white',
-      background: 'mantine.dark[6]',
-    },
-
-    [`&:is([data-active])`]: {
-      color: 'white',
-      background: 'mantine.dark[5]',
-    },
-  },
+export const factValues = css({
+  display: 'flex',
+  flexWrap: 'wrap',
+  gap: '1',
+  fontSize: 'md',
 })
 
-export const tabsPanel = css({
-  flex: '1',
-  overflow: 'hidden',
-  position: 'relative',
-  '&:not(:has(.mantine-ScrollArea-root))': {
-    paddingLeft: '1',
-    paddingRight: '1',
-  },
-  '& .mantine-ScrollArea-root': {
-    width: '100%',
-    height: '100%',
-    '& > div': {
-      paddingLeft: '1',
-      paddingRight: '1',
-    },
-  },
-})
-
-export const propertiesGrid = css({
-  flex: '1',
-  display: 'grid',
-  gridTemplateColumns: '[min-content 1fr]',
-  gridAutoRows: '[min-content max-content]',
-  gap: `[24px 20px]`,
-  alignItems: 'baseline',
-  justifyItems: 'stretch',
-})
-
-export const propertyLabel = css({
-  justifySelf: 'end',
-  textAlign: 'right',
-  userSelect: 'none',
+export const technologyBadge = css({
+  minHeight: '[24px]',
+  backgroundColor: 'transparent',
 })
 
 export const resizeHandle = css({
@@ -253,5 +204,114 @@ export const resizeHandle = css({
   _hover: {
     borderWidth: '[4px]',
     borderColor: 'mantine.dark[1]',
+  },
+})
+
+export const tabs = sva({
+  className: 'likec4-details-tabs',
+  slots: ['root', 'list', 'tab', 'panel', 'tabSection', 'tabLabel'],
+  base: {
+    root: {
+      display: 'flex',
+      flex: '1',
+      flexDirection: 'column',
+      justifyContent: 'stretch',
+      overflow: 'hidden',
+      gap: 'sm',
+    },
+    list: {
+      background: 'surface.sunken',
+      borderRadius: 'sm',
+      flexWrap: 'nowrap',
+      gap: '1.5', // 6px
+      padding: '1',
+    },
+    tab: {
+      fontSize: 'xs',
+      fontWeight: 'medium',
+      flexGrow: 1,
+      padding: '[6px 8px]',
+      transition: 'fast',
+      borderRadius: 'sm',
+      color: 'mantine.gray[7]',
+      _hover: {
+        transitionTimingFunction: 'out',
+        color: 'text',
+        background: 'mantine.gray[3]',
+      },
+      ['&[data-active]']: {
+        transition: 'none',
+        background: 'white',
+        shadow: 'xs',
+        color: 'text',
+      },
+      _dark: {
+        color: 'mantine.dark[1]',
+        _hover: {
+          color: 'white',
+          background: 'mantine.dark[6]',
+        },
+
+        [`&:is([data-active])`]: {
+          color: 'white',
+          background: 'mantine.dark[5]',
+        },
+      },
+    },
+    panel: {
+      flex: '1',
+      overflow: 'hidden',
+      position: 'relative',
+      '&:not(:has(.mantine-ScrollArea-root))': {
+        paddingLeft: '1',
+        paddingRight: '1',
+      },
+      '& .mantine-ScrollArea-root': {
+        width: '100%',
+        height: '100%',
+        '& > div': {
+          paddingLeft: '1',
+          paddingRight: '1',
+        },
+      },
+    },
+    tabLabel: {
+      fontSize: 'xxs',
+      fontFamily: 'body',
+      textTransform: 'uppercase',
+      fontWeight: 'medium',
+      letterSpacing: 'caps.sm',
+    },
+  },
+})
+
+export const CardFooter = styled('div', {
+  base: {
+    flex: '[0]',
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    columnGap: 'lg',
+    rowGap: 'xs',
+    marginTop: '[-8px]',
+    paddingTop: 'xs',
+    borderTop: 'subtle',
+  },
+})
+
+export const CardFooterSection = styled('div', {
+  base: {
+    display: 'flex',
+    alignItems: 'baseline',
+    gap: '1',
+    minWidth: '0',
+  },
+  variants: {
+    full: {
+      true: {
+        flex: '1',
+        overflow: 'hidden',
+      },
+    },
   },
 })

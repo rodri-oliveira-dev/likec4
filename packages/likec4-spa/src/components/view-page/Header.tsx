@@ -5,7 +5,6 @@
 //
 // Portions of this file have been modified by NVIDIA CORPORATION & AFFILIATES.
 
-import { useLikeC4Projects } from '@likec4/diagram'
 import {
   Button,
   Divider,
@@ -17,10 +16,12 @@ import {
   useMantineTheme,
 } from '@mantine/core'
 import { useDisclosure, useMediaQuery } from '@mantine/hooks'
+import { useStore } from '@nanostores/react'
 import { IconChevronDown, IconShare } from '@tabler/icons-react'
 import {
   Link,
   useMatches,
+  useRouteContext,
 } from '@tanstack/react-router'
 import { AnimatePresence } from 'motion/react'
 import { memo, useCallback, useState } from 'react'
@@ -33,13 +34,11 @@ import { ShareModal } from './ShareModal'
 import { useHeaderVisible } from './state'
 
 export const Header = memo(() => {
-  const projects = useLikeC4Projects()
+  const { $projects } = useRouteContext({ from: '__root__' })
+  const projects = useStore($projects)
   const isReactDiagramRoute = useMatches({
     select(matches) {
-      return matches.some(({ routeId }) =>
-        routeId === '/_single/view/$viewId/'
-        || routeId === '/project/$projectId/view/$viewId/'
-      )
+      return matches.some(({ routeId }) => routeId === '/project/$projectId/view/$viewId/')
     },
   })
   const { breakpoints } = useMantineTheme()
@@ -110,9 +109,6 @@ const enableJpegDownload = <P extends Record<string, unknown>>(params: P): P & {
 })
 
 function ExportButton() {
-  const isInsideProject = useMatches({
-    select: matches => matches.some(({ routeId }) => routeId === '/project/$projectId'),
-  })
   const [isDrawioLoading, setIsDrawioLoading] = useState(false)
   const project = useCurrentProject()
   const viewId = useCurrentViewId()
@@ -158,7 +154,8 @@ function ExportButton() {
             renderRoot={(props) => (
               <Link
                 target="_blank"
-                to={isInsideProject ? '/project/$projectId/export/$viewId/' : '/export/$viewId/'}
+                to="/project/$projectId/export/$viewId/"
+                params={{ projectId: project.id, viewId }}
                 search={enableDownload}
                 {...props} />
             )}
@@ -171,7 +168,8 @@ function ExportButton() {
             renderRoot={(props) => (
               <Link
                 target="_blank"
-                to={isInsideProject ? '/project/$projectId/export/$viewId/' : '/export/$viewId/'}
+                to="/project/$projectId/export/$viewId/"
+                params={{ projectId: project.id, viewId }}
                 search={enableJpegDownload}
                 {...props} />
             )}
@@ -183,7 +181,8 @@ function ExportButton() {
           <MenuItem
             renderRoot={(props) => (
               <Link
-                to={isInsideProject ? '/project/$projectId/view/$viewId/dot/' : '/view/$viewId/dot/'}
+                to="/project/$projectId/view/$viewId/dot/"
+                params={{ projectId: project.id, viewId }}
                 search
                 {...props} />
             )}
@@ -195,7 +194,8 @@ function ExportButton() {
           <MenuItem
             renderRoot={(props) => (
               <Link
-                to={isInsideProject ? '/project/$projectId/view/$viewId/d2' : '/view/$viewId/d2'}
+                to="/project/$projectId/view/$viewId/d2"
+                params={{ projectId: project.id, viewId }}
                 search
                 {...props} />
             )}
@@ -207,7 +207,8 @@ function ExportButton() {
           <MenuItem
             renderRoot={(props) => (
               <Link
-                to={isInsideProject ? '/project/$projectId/view/$viewId/mmd' : '/view/$viewId/mmd'}
+                to="/project/$projectId/view/$viewId/mmd"
+                params={{ projectId: project.id, viewId }}
                 search
                 {...props} />
             )}>
@@ -218,7 +219,8 @@ function ExportButton() {
           <MenuItem
             renderRoot={(props) => (
               <Link
-                to={isInsideProject ? '/project/$projectId/view/$viewId/puml' : '/view/$viewId/puml'}
+                to="/project/$projectId/view/$viewId/puml"
+                params={{ projectId: project.id, viewId }}
                 search
                 {...props} />
             )}>
@@ -228,16 +230,14 @@ function ExportButton() {
         {enabledFormats.has('drawio') && (
           <MenuItem disabled={isDrawioLoading} onClick={handleDrawioExport}>Export to Draw.io</MenuItem>
         )}
-        {
-          /*
+        {/*
           <MenuItem disabled>Export to Miro</MenuItem>
         <MenuItem disabled>Export to Notion</MenuItem>
         <MenuDivider />
         <MenuLabel>All views</MenuLabel>
         <MenuItem disabled>
           Download as ZIP
-        </MenuItem> */
-        }
+        </MenuItem> */}
       </MenuDropdown>
     </Menu>
   )
